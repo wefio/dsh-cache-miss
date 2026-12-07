@@ -17,6 +17,11 @@ DSH 网页插件，两端记账，外加一套可编程的账本接口：
 
 ![缓存未命中提示](cache-miss.png)
 
+计算器页面（真实会话代入后的概览与轨迹，全会话口径）：
+
+![概览](docs/shots/overview.png)
+![轨迹](docs/shots/trace.png)
+
 ## 安装
 
 ```sh

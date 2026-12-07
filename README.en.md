@@ -16,6 +16,11 @@ No configuration, no change of habits. The ticket speaks only when the hit was b
 
 ![cache-miss notice](cache-miss.png)
 
+The calculator page (a real session imported, whole-session caliber — overview and trace):
+
+![overview](docs/shots/overview.png)
+![trace](docs/shots/trace.png)
+
 ## Install
 
 ```sh
