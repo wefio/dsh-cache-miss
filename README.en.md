@@ -6,10 +6,11 @@
 
 [中文](README.md)
 
-A DSH web plugin, accounting on both ends:
+A DSH web plugin, accounting on both ends plus a programmable ledger:
 
 - **The ticket (automatic)** — when the prompt cache breaks and a request has to recompute the whole context, it hands you a yellow ticket under that Turn's first assistant reply: how much was re-billed, what it cost, and what broke the prefix.
 - **The calculator (on demand)** — a "Context Cost Calculator" settings page that bills any session's full log (whole-session caliber) and runs price what-ifs; the agent can compute the same numbers itself via the `session_economics` tool.
+- **The interfaces (programmable)** — the `cache-miss.economics` service, the math core and the agent tool together form a set of **simulate / review / settle** interfaces: simulate (price a hypothetical compaction policy before running it), review (attribute a finished session request by request), settle (produce exact bills at catalog or custom prices). More than after-the-fact accounting: an agent can design and validate cache and compaction strategies against these — e.g. simulating a `/compact` decision before making it.
 
 No configuration, no change of habits. The ticket speaks only when the hit was broken, and stays quiet the rest of the time.
 
@@ -108,7 +109,7 @@ The `/compact` summarization call is not an assistant Step and is outside the pl
 
 ## The settings page: Context Cost Calculator
 
-The plugin also contributes a **Context Cost Calculator** to the settings navigation: a tool that only does the accounting — real observations, theoretical derivations and parameterized simulations are always tagged separately, no strategy advice, no task-end prediction. Pick a session and press Import to bill it at the **whole-session** caliber (one host-computed projection read — no paging, no event replay; a "loaded window" toggle shows just the page's event window). Four tabs:
+The plugin also contributes a **Context Cost Calculator** to the settings navigation: real observations, theoretical derivations and parameterized simulations are always tagged separately. It is both an accounting tool and an experiment bench for policy design — the simulate interface takes any parameters (prices, growth shape, compaction cycle, hit-spend target) and returns the full bill under that hypothesis; the review interface takes a real session apart request by request; the settle interface produces exact numbers at catalog or hand-edited prices. No unconditional strategy advice, no task-end prediction — the tradeoff stays yours, the interfaces only make every bill computable, fast and reproducible. Pick a session and press Import to bill it at the **whole-session** caliber (one host-computed projection read — no paging, no event replay; a "loaded window" toggle shows just the page's event window). Four tabs:
 
 - **Overview** — cumulative cost, cumulative tokens (input+output), input/output/miss tokens, token-caliber hit rate, request count (billed caliber), official step count (`step/start`, includes interrupted calls), mean per-round cost, mean context length, models/billing segments, cache-cycle count. Every number's hover note states its caliber and composition (e.g. official steps = billed requests + interrupted + no-usage messages) and that figures are as of the import moment. Requests whose provider reported no cache fields are billed as full-price misses and called out separately.
 - **Trace** — one request per bar, six switchable series (per-request input, per-request hit/miss, cumulative input, cumulative miss, per-request cost, cumulative cost), hover details per request; rebuild (orange), model-switch (grey) and cycle-bound (green) markers stay separate families; drag-select zoom, double-click reset. Bar bodies render as color-layered paths (one path per fill), so switching series and hovering stay smooth at ten-thousand-request scale. Without an imported session it shows the parameterized simulation, tagged 模拟 (simulated).
