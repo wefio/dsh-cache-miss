@@ -6,9 +6,12 @@
 
 [中文](README.md)
 
-A DSH web plugin: when the prompt cache breaks and a request has to recompute the whole context, it hands you a yellow ticket under that Turn's first assistant reply — how much was re-billed, what it cost, and what broke the prefix.
+A DSH web plugin, accounting on both ends:
 
-No configuration, no change of habits. It speaks only when the hit was broken, and stays quiet the rest of the time.
+- **The ticket (automatic)** — when the prompt cache breaks and a request has to recompute the whole context, it hands you a yellow ticket under that Turn's first assistant reply: how much was re-billed, what it cost, and what broke the prefix.
+- **The calculator (on demand)** — a "Context Cost Calculator" settings page that bills any session's full log (whole-session caliber) and runs price what-ifs; the agent can compute the same numbers itself via the `session_economics` tool.
+
+No configuration, no change of habits. The ticket speaks only when the hit was broken, and stays quiet the rest of the time.
 
 ![cache-miss notice](cache-miss.png)
 
@@ -20,7 +23,7 @@ dsh plugin --profile web add dsh-cache-miss
 
 Restart `dsh web` (or hard-refresh the running GUI) to load the client bundle. Like any plugin, installing or removing it moves the prefix, so avoid doing it inside a long-running session.
 
-Requires core `0.1.7-rc.2` or newer — the "Tool added" notice for a catalog change first shipped in that release. Older cores still get the yellow line; it simply names the tools every time, instead of letting that notice save the words.
+Requires core `0.2.2-rc.5` or newer. Older cores still get the yellow line; it simply names the tools every time, instead of letting that notice save the words.
 
 ## The yellow line
 
@@ -70,6 +73,8 @@ So there are only four places to save money:
 
 ## `/compact`: when it is worth it
 
+**This arithmetic now lives in the calculator**: the "Window cycle" parameters on the Calculator tab (post-compaction start length B, per-step growth s, reusable prefix p, per-compaction cost K, compaction count q) are exactly this section's A/B/S/U, and the "Multi-cycle accumulation" and "Window length vs average cost" panels compute the same formulas live — drag a slider instead of solving by hand. The compaction-summary call's own usage is **not** in either caliber yet (see "What the numbers mean" and Known limitations); that is the one hidden term to keep in mind. The derivation and assumptions below remain as the math behind the calculator's numbers.
+
 `/compact` is not free. It carries two charges — **the summarization call itself** (read the history, write a summary) and **the rebuild of the first request after it** — and only then does each Step start saving the cache price of the context that was dropped.
 
 Let `A` = context tokens before compaction, `B` = context tokens after, `S` = summary output tokens, `U` = uncached tokens on the first request after compaction, `M_c` = uncached tokens of the summarization call itself. Break-even in model calls **after** the compaction:
@@ -101,12 +106,52 @@ The bundled snapshot is only an offline fallback; the live catalog is fetched on
 
 The `/compact` summarization call is not an assistant Step and is outside the plugin's accounting (the core records it separately), so `session used` excludes it — and it is frequently the single most expensive call in the whole session.
 
+## The settings page: Context Cost Calculator
+
+The plugin also contributes a **Context Cost Calculator** to the settings navigation: a tool that only does the accounting — real observations, theoretical derivations and parameterized simulations are always tagged separately, no strategy advice, no task-end prediction. Pick a session and press Import to bill it at the **whole-session** caliber (one host-computed projection read — no paging, no event replay; a "loaded window" toggle shows just the page's event window). Four tabs:
+
+- **Overview** — cumulative cost, cumulative tokens (input+output), input/output/miss tokens, token-caliber hit rate, request count (billed caliber), official step count (`step/start`, includes interrupted calls), mean per-round cost, mean context length, models/billing segments, cache-cycle count. Every number's hover note states its caliber and composition (e.g. official steps = billed requests + interrupted + no-usage messages) and that figures are as of the import moment. Requests whose provider reported no cache fields are billed as full-price misses and called out separately.
+- **Trace** — one request per bar, six switchable series (per-request input, per-request hit/miss, cumulative input, cumulative miss, per-request cost, cumulative cost), hover details per request; rebuild (orange), model-switch (grey) and cycle-bound (green) markers stay separate families; drag-select zoom, double-click reset. Bar bodies render as color-layered paths (one path per fill), so switching series and hovering stay smooth at ten-thousand-request scale. Without an imported session it shows the parameterized simulation, tagged 模拟 (simulated).
+- **Calculator** — parameters beside results: prices (multi-model catalog plus temporary edits), window cap, final length, request count, growth shape, cycle parameters (B/s/p/K), hit-spend-share target θ; the right side live-updates the window cost curve with its minimum (tagged simulated), multi-cycle accumulation, and shape/critical values (analytic, monotone assumption stated). A model with no catalog price shows 不适用（无价格）(not applicable — no price) for money-shaped results while token statistics stay.
+- **Metrics** — every metric's name, symbol, definition, formula, unit, caliber and applicability, grouped by real statistics / theoretical values / simulated values; values follow the current data source, and hovering a metric name shows the same note.
+
+Billing identity and math definitions live in [docs/mathematical-model.md](docs/mathematical-model.md), each formula with its acceptance cases (`tests/context-economics.spec.ts`).
+
+## For other plugins: the `cache-miss.economics` service
+
+The plugin provides a Cordis service on the client context that any client plugin on the same page can read:
+
+```ts
+const economics = ctx.get('cache-miss.economics')
+if (economics === undefined) return
+```
+
+All methods return plain owned JSON, safe to hold or serialize:
+
+| Method | What it does |
+| --- | --- |
+| `sessions()` | Sessions the client can list right now (id + title) |
+| `import(sessionId)` | Read a session in and remember it as the current summary |
+| `current()` | The current summary, or null before any import |
+| `subscribe(listener)` | Notified on summary changes; returns the unsubscribe function |
+| `inject(text, sessionId?)` | Send a prompt into a session as the next user message |
+| `price(model)` | models.dev unit prices, spelling-tolerant, live cache first |
+| `ensurePrice(model)` | Trigger the shared, rate-limited price refresh |
+
+**Let the LLM fetch it**: the host half registers a `session_economics` tool — the model calls it when asked about context cost, cache efficiency or a compaction decision. Data comes from the **whole-session timeline projection** (the host folds the entire log incrementally with a checkpoint cache — the same projection value the calculator page reads over the wire, so the numbers agree digit for digit), and the output carries its caliber note: official steps (`step/start`) = billed requests + interrupted + no-usage messages. The tool is **defer-loaded**: its definition occupies no prompt budget. To activate it in a session, send this once (the calculator page has a copy button):
+
+> Use the session_economics tool to read this session's real cache economics and restate the returned statistics; no further analysis needed.
+
+After that one call the tool stays available in that session.
+
 ## Known limitations
 
 - TTFT is the wall-clock gap between `step/start` and the first non-empty token delta; it is absent when either boundary fell outside the loaded window.
 - The node runs for every assistant Step but renders nothing on a hit, so a hit Turn contributes no visible row.
 - A provider that has never reported cache fields gets one grey notice, `Provider reports no cache fields`, and no heuristic guess; once it has shown a cache field, later requests without one are treated as full misses.
 - The plugin accounts for prompt spend only, never output tokens, and it reads the counters in `usage` rather than your message content.
+- The calculator's money results need a catalog price; a model both catalogs miss shows 不适用（无价格） (not applicable — no price) for money-shaped values while token statistics stay.
+- The compaction-summary call's own usage (each compaction is an LLM call) is not yet billed; the whole-session caliber counts the conversation's assistant messages.
 
 ## Finally
 

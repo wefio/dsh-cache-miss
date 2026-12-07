@@ -1,0 +1,119 @@
+/**
+ * Host half: the `session_economics` tool.
+ *
+ * The model calls it when the user asks about context cost or cache efficiency,
+ * and it reads the whole-log timeline projection — the same value the client
+ * calculator reads over the wire, computed with the identical fold, so the
+ * tool's numbers and the page's agree by construction. The legacy
+ * `sessionQuery` walk remains as the fallback when the projection is absent.
+ */
+import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
+import type { Context } from '@deepseek-ai/cordis'
+import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import { renderEconomics, walkEconomics, economicsSegmentsOf, economicsRebuildsOf, type EconomicsSnapshot } from '../economics-text'
+import { readTimeline } from './projection'
+
+/** Structural view of the host session-query service. */
+interface SessionQueryFace {
+  readSession(sessionId: string): Promise<{
+    readonly session: { readonly title?: string }
+    readonly events: readonly unknown[]
+  }>
+}
+
+/** The calling agent's session id, or undefined outside an agent run. */
+function sessionIdOf(exec: ToolRunContext): string | undefined {
+  const agent = exec.agent as { session?: { id?: string } } | undefined
+  return agent?.session?.id
+}
+
+/**
+ * Register the model-facing economics tool.
+ * @param ctx - host plugin context.
+ * @returns the disposer that unregisters the tool.
+ */
+export function registerEconomicsTool(ctx: Context): () => void {
+  const tool = defineTool({
+    name: 'session_economics',
+    // Low-frequency debug tool: the definition stays out of model context
+    // (deferLoading) until a session records it, so the description never
+    // occupies the prompt budget of sessions that never ask about cost.
+    deferLoading: true,
+    description:
+      'Read this session\'s real cache economics from the session log: per-request input/miss/output tokens, '
+      + 'cache-rebuild points (requests whose prompt missed ≥50%), per-model segments, totals, and the context window. '
+      + 'Call it when the user asks about context cost, cache efficiency, token billing, or before/after a '
+      + 'compaction decision. Defaults to the current session; pass sessionId to compare another one.',
+    parameters: {
+      sessionId: {
+        type: 'string',
+        description: 'Session to analyze; defaults to the calling session.',
+      },
+    },
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: String(value) } satisfies ContentBlock],
+    },
+    async execute(args: { sessionId?: string }, exec) {
+      exec.signal.throwIfAborted()
+      const sessionId = args.sessionId ?? sessionIdOf(exec)
+      if (sessionId === undefined) {
+        return 'No session identified: pass sessionId, or call this from an agent turn.'
+      }
+      // Primary path: the timeline projection, keyed identically to the
+      // client's wire read. Live sessions only — the projection drive owns them.
+      const sessions = ctx.get('sessions') as { get?(id: string): unknown } | undefined
+      const session = sessions?.get?.(sessionId)
+      const timeline = session === undefined ? null : await readTimeline(ctx, session)
+      if (timeline !== null && timeline.requests.length > 0) {
+        const snapshot: EconomicsSnapshot = {
+          title: sessionId,
+          sessionId,
+          contextWindow: contextWindowOf(timeline.requests),
+          requests: timeline.requests,
+          segments: economicsSegmentsOf(timeline.requests),
+          rebuilds: economicsRebuildsOf(timeline.requests),
+          hasMore: false,
+        }
+        const text = renderEconomics(snapshot, { question: '（本块为工具自动输出；调用方无需重复回答下方模板问题。）' })
+        const caliber = `\n（口径：官方步数（step/start）${timeline.stepStarts} 次 = 有计量请求 ${timeline.requests.length} 次 + 中断 ${timeline.interrupted} 次 + 无 usage 消息 ${timeline.skipped} 条；token 只计有计量请求。本会话为「全会话」口径。）`
+        return `${text}${caliber}`
+      }
+
+      // Fallback: the legacy session-query walk (no projection registered, or
+      // the session is not live). Same fold, colder path.
+      const query = ctx.get('sessionQuery') as SessionQueryFace | undefined
+      if (query === undefined) {
+        return 'session-query service is unavailable on this host; the economics read cannot run.'
+      }
+      const log = await query.readSession(sessionId)
+      const walk = walkEconomics(log.events)
+      if (walk.requests.length === 0) {
+        return `Session ${sessionId} has no priced assistant messages in its log (skipped ${walk.skipped} unpriced ones); nothing to analyze.`
+      }
+      const snapshot: EconomicsSnapshot = {
+        title: log.session.title ?? sessionId,
+        sessionId,
+        contextWindow: walk.contextWindow,
+        requests: walk.requests,
+        segments: walk.segments,
+        rebuilds: walk.rebuilds,
+        hasMore: false,
+      }
+      const text = renderEconomics(snapshot, { question: '（本块为工具自动输出；调用方无需重复回答下方模板问题。）' })
+      return walk.skipped > 0
+        ? `${text}\n（另有 ${walk.skipped} 条 assistant 消息没有 usage 记录，已跳过。）`
+        : text
+    },
+  })
+  return ctx.tools.register(tool)
+}
+
+/** The last request's context window, when any request recorded one. */
+function contextWindowOf(requests: EconomicsSnapshot['requests']): number | null {
+  for (let index = requests.length - 1; index >= 0; index -= 1) {
+    const request = requests[index]
+    if (request?.contextWindow !== undefined) return request.contextWindow
+  }
+  return null
+}

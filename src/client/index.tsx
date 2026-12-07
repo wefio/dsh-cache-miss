@@ -12,6 +12,8 @@ import {
 import { ensurePriceModel, loadedPrefillTotals, prefillCost, resolveModelPrice } from './prices'
 import { lineCost, turnMissesBefore } from './line-cost'
 import { noteModel, refreshIfStale, subscribePrices } from './prices-live'
+import { registerSettings } from './settings'
+import { registerEconomicsService } from './service'
 import { formatToolMove, toolMoveDetail } from './prefix'
 import {
   createPrefixDefinition, createSystemPromptDefinition, createToolRegistryDefinition, readStepPrefix,
@@ -548,12 +550,15 @@ function registerCacheMissDefinition(
 /** Build marker written to `<html>` while debug mode is on, so a page can prove
  * which bundle it is running: the client bundle loads only on page load, and a
  * stale one otherwise looks identical to the current one. */
-const DEBUG_BUILD_TAG = 'release-0.2.1'
+const DEBUG_BUILD_TAG = 'release-0.2.2'
 
 /** Register the cache-miss Definition (best-effort) and its keyed chat-node renderer. */
 export function apply(ctx: Context): void {
   // The stored price catalog is trusted for a day; past that, fetch a fresh one.
   refreshIfStale()
+  // Settings page: pure math over the same price catalog, registered once per fiber.
+  ctx.effect(() => registerSettings(ctx), 'cache-miss: context-economics settings page')
+  ctx.effect(() => registerEconomicsService(ctx), 'cache-miss: expose economics service')
   if (isDebugEnabled() && typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-dsh-cache-miss-debug', DEBUG_BUILD_TAG)
   }

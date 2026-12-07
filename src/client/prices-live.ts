@@ -13,7 +13,6 @@ import type { ModelPrice } from './prices.gen'
  */
 
 const SOURCE = 'https://models.dev/api.json'
-const PROVIDER = 'deepseek'
 const STORAGE_KEY = 'dsh-cache-miss:prices'
 const RECORD_VERSION = 1
 /** Minimum gap between two refresh attempts for the same page session. */
@@ -21,7 +20,7 @@ const MIN_ATTEMPT_INTERVAL_MS = 5 * 60 * 60 * 1000
 /** How long a stored catalog stays trusted before the page tries to refresh it. */
 const STORED_TTL_MS = 24 * 60 * 60 * 1000
 
-/** One stored catalog, small enough for localStorage (only the DeepSeek subset). */
+/** One stored catalog: every provider's priced models, small enough for localStorage. */
 interface PriceRecord {
   readonly version: number
   readonly fetchedAt: number
@@ -73,6 +72,20 @@ function readRecord(): PriceRecord | undefined {
   }
 }
 
+/**
+ * The date of the live price catalog actually in force, or null when the page
+ * is still on the bundled snapshot.
+ *
+ * The bundled snapshot date is a build constant, so a header that always prints
+ * it would misrepresent the source once a refresh has landed. Provenance here
+ * means the data currently being used, not the build.
+ * @returns UTC date (day precision) of the last successful refresh.
+ */
+export function livePriceDate(): string | null {
+  const fetchedAt = readRecord()?.fetchedAt
+  return fetchedAt === undefined ? null : new Date(fetchedAt).toISOString().slice(0, 10)
+}
+
 /** Store the refreshed catalog, ignoring quota/security failures. */
 function writeRecord(models: Readonly<Record<string, ModelPrice>>, fetchedAt: number): void {
   const store = storage()
@@ -108,13 +121,7 @@ export function isStale(fetchedAt: number | undefined, now: number): boolean {
   return fetchedAt === undefined || now - fetchedAt > STORED_TTL_MS
 }
 
-/**
- * Extract the DeepSeek price rows from a models.dev catalog.
- *
- * @param text - raw `api.json` body.
- * @returns model id → USD list price (per 1M tokens), or undefined when the body
- *   is not a catalog or has no usable DeepSeek provider.
- */
+
 export function parseCatalog(text: string): Record<string, ModelPrice> | undefined {
   let catalog: unknown
   try {
@@ -123,20 +130,21 @@ export function parseCatalog(text: string): Record<string, ModelPrice> | undefin
     return undefined
   }
   if (catalog === null || typeof catalog !== 'object') return undefined
-  const provider = (catalog as Record<string, unknown>)[PROVIDER]
-  if (provider === null || typeof provider !== 'object') return undefined
-  const models = (provider as { models?: unknown }).models
-  if (models === null || typeof models !== 'object') return undefined
   const rows: Record<string, ModelPrice> = {}
-  for (const [id, model] of Object.entries(models as Record<string, unknown>)) {
-    if (model === null || typeof model !== 'object') continue
-    const cost = (model as { cost?: unknown }).cost
-    if (cost === null || typeof cost !== 'object') continue
-    const row = cost as { input?: unknown; output?: unknown; cache_read?: unknown }
-    if (typeof row.input !== 'number' || typeof row.output !== 'number') continue
-    const cacheRead = typeof row.cache_read === 'number' ? row.cache_read : 0
-    if (!Number.isFinite(row.input) || !Number.isFinite(row.output) || !Number.isFinite(cacheRead)) continue
-    rows[id] = { input: row.input, output: row.output, cacheRead }
+  for (const provider of Object.values(catalog as Record<string, unknown>)) {
+    if (provider === null || typeof provider !== 'object') continue
+    const models = (provider as { models?: unknown }).models
+    if (models === null || typeof models !== 'object') continue
+    for (const [id, model] of Object.entries(models as Record<string, unknown>)) {
+      if (model === null || typeof model !== 'object') continue
+      const cost = (model as { cost?: unknown }).cost
+      if (cost === null || typeof cost !== 'object') continue
+      const row = cost as { input?: unknown; output?: unknown; cache_read?: unknown }
+      if (typeof row.input !== 'number' || typeof row.output !== 'number') continue
+      const cacheRead = typeof row.cache_read === 'number' ? row.cache_read : 0
+      if (!Number.isFinite(row.input) || !Number.isFinite(row.output) || !Number.isFinite(cacheRead)) continue
+      rows[id] = { input: row.input, output: row.output, cacheRead }
+    }
   }
   return Object.keys(rows).length === 0 ? undefined : rows
 }
@@ -170,6 +178,37 @@ export function refreshIfStale(now = Date.now()): boolean {
 /** Model the previously rendered line carried, to notice a switch. */
 let lastModel: string | undefined
 
+/** Persisted usage counts per model, so the picker's ranking survives reloads. */
+const SEEN_KEY = 'dsh-cache-miss:seen-models'
+let seenCounts: Record<string, number> | undefined
+
+/** Read the persisted usage counts, ignoring anything malformed. */
+function readSeen(): Record<string, number> {
+  const store = storage()
+  if (store === undefined) return {}
+  let raw: string | null
+  try {
+    raw = store.getItem(SEEN_KEY)
+  } catch {
+    return {}
+  }
+  if (raw === null) return {}
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return typeof parsed === 'object' && parsed !== null ? parsed as Record<string, number> : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Models this page has actually rendered, with how often: the picker's
+ * "used" tier when no session is loaded.
+ */
+export function seenModelCounts(): Record<string, number> {
+  return seenCounts ?? readSeen()
+}
+
 /**
  * Note the model a freshly rendered line carries and refresh when it switched.
  *
@@ -185,6 +224,15 @@ export function noteModel(model: unknown): void {
   const previous = lastModel
   lastModel = model
   if (previous !== undefined && previous !== model) requestPriceRefresh()
+  // Record the usage so the calculator's model picker can rank what this
+  // reader actually ran on ahead of the catalog flood.
+  if (seenCounts === undefined) seenCounts = readSeen()
+  seenCounts[model] = (seenCounts[model] ?? 0) + 1
+  try {
+    storage()?.setItem(SEEN_KEY, JSON.stringify(seenCounts))
+  } catch {
+    // Private mode or full quota: the page-session counts still rank.
+  }
 }
 
 /**

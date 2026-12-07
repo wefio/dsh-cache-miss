@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { isStale, parseCatalog, shouldAttempt } from '../src/client/prices-live'
+import { pickPricedRow } from '../src/client/prices'
 
 const DAY = 24 * 60 * 60 * 1000
 
@@ -21,13 +22,15 @@ const CATALOG = JSON.stringify({
 })
 
 describe('parseCatalog', () => {
-  it('keeps only the DeepSeek rows, in the plugin price shape', () => {
+  it('keeps every provider\'s priced rows, in the plugin price shape', () => {
     expect(parseCatalog(CATALOG)).toEqual({
       'deepseek-v4-flash': { input: 0.15, output: 0.6, cacheRead: 0.003 },
       'deepseek-v4-pro': { input: 0.66, output: 1.98, cacheRead: 0.022 },
       // models.dev omits cache_read for some models; the miss price then applies
       // to cache reads too, which is what the bundled generator assumes as well.
       'no-cache-field': { input: 1, output: 2, cacheRead: 0 },
+      // The calculator prices sessions that ran on any provider.
+      'claude-x': { input: 3, output: 15, cacheRead: 0.3 },
     })
   })
 
@@ -35,7 +38,7 @@ describe('parseCatalog', () => {
     expect(parseCatalog('not json')).toBeUndefined()
     expect(parseCatalog('null')).toBeUndefined()
     expect(parseCatalog('[]')).toBeUndefined()
-    expect(parseCatalog(JSON.stringify({ anthropic: { models: {} } }))).toBeUndefined()
+    expect(parseCatalog(JSON.stringify({ anthropic: { models: { priceless: { name: 'x' } } } }))).toBeUndefined()
     expect(parseCatalog(JSON.stringify({ deepseek: { models: {} } }))).toBeUndefined()
   })
 })
@@ -71,6 +74,32 @@ describe('shouldAttempt', () => {
   it('allows another attempt five hours later', () => {
     const now = 10 * 60 * 60 * 1000
     expect(shouldAttempt(now - 6 * 60 * 60 * 1000, now)).toBe(true)
+  })
+})
+
+describe('pickPricedRow', () => {
+  const FREE = { input: 0, output: 0, cacheRead: 0 }
+  const REAL = { input: 0.15, output: 0.6, cacheRead: 0.003 }
+
+  it('does not let an unrelated all-zero catalog row shadow the snapshot price', () => {
+    // A same-named model from another provider reports no cost; the user's own
+    // id keeps the real price the bundled snapshot knows.
+    expect(pickPricedRow(FREE, REAL)).toEqual(REAL)
+  })
+
+  it('still prefers a fresh nonzero catalog row over the older snapshot', () => {
+    const fresher = { input: 0.2, output: 0.7, cacheRead: 0.004 }
+    expect(pickPricedRow(fresher, REAL)).toEqual(fresher)
+  })
+
+  it('reports a genuinely free model as free when no nonzero row exists', () => {
+    expect(pickPricedRow(FREE, undefined)).toEqual(FREE)
+    expect(pickPricedRow(undefined, FREE)).toEqual(FREE)
+    expect(pickPricedRow(FREE, FREE)).toEqual(FREE)
+  })
+
+  it('answers undefined when neither catalog knows the model', () => {
+    expect(pickPricedRow(undefined, undefined)).toBeUndefined()
   })
 })
 

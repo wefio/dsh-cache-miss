@@ -1,6 +1,8 @@
 import { MODEL_PRICES, type ModelPrice } from './prices.gen'
 import { priceCatalog, requestPriceRefresh } from './prices-live'
 
+export { livePriceDate, priceCatalog, seenModelCounts, subscribePrices } from './prices-live'
+
 export { MODEL_PRICES, PRICE_SNAPSHOT, PRICE_SOURCE, type ModelPrice } from './prices.gen'
 
 /** Currency symbol shown in front of every amount. models.dev prices are USD,
@@ -62,7 +64,30 @@ export function resolveIn(
  * @param model - model id from the assistant message source, when reported.
  */
 export function resolveModelPrice(model: unknown): ModelPrice | undefined {
-  return resolveIn(priceCatalog(), model) ?? resolveIn(MODEL_PRICES, model)
+  return pickPricedRow(resolveIn(priceCatalog(), model), resolveIn(MODEL_PRICES, model))
+}
+
+/** A row where every billed direction is zero. A genuinely free model reports
+ * this, but so does an unrelated provider's same-named model that reports no
+ * cost at all — so a zero row must not eclipse a known nonzero price. */
+const isZeroRow = (price: ModelPrice): boolean =>
+  price.input === 0 && price.output === 0 && price.cacheRead === 0
+
+/**
+ * Pick between the live-catalog row and the bundled-snapshot row for one id.
+ * The first nonzero row wins, so a cross-provider all-zero entry in the
+ * refreshed catalog (e.g. a same-named model from another provider that
+ * declares no cost) cannot shadow the real price the snapshot already knows.
+ * When no nonzero row exists the live row still wins: an all-zero price is
+ * then the honest answer, whether the model is free or simply unpriced.
+ *
+ * @param live - the refreshed-catalog row, or undefined.
+ * @param bundled - the shipped-snapshot row, or undefined.
+ */
+export function pickPricedRow(live: ModelPrice | undefined, bundled: ModelPrice | undefined): ModelPrice | undefined {
+  if (live !== undefined && !isZeroRow(live)) return live
+  if (bundled !== undefined && !isZeroRow(bundled)) return bundled
+  return live ?? bundled
 }
 
 /**
