@@ -1,6 +1,6 @@
 {
   "name": "dsh-cache-miss",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "DSH web plugin: a yellow line under an assistant reply whose request rebuilt the prompt cache (idle gap, re-billed tokens, prefix change, ~USD, TTFT), plus a Context Cost Calculator settings page that bills any session's full log and runs price what-ifs — the same numbers the model can fetch itself via the deferred session_economics tool.",
   "type": "module",
   "private": false,
