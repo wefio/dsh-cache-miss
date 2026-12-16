@@ -31,6 +31,10 @@ export interface SessionEconomics {
   readonly title: string
   /** Priced requests in log order; `inputTokens` is the full prompt (hit + miss). */
   readonly requests: readonly UsageRecord[]
+  /** Billed compaction-summary calls; outside `requests`, `segments` and `rebuilds`. */
+  readonly compactions: readonly UsageRecord[]
+  /** Summary calls whose usage was missing and therefore not billed. */
+  readonly unmeteredCompactions: number
   readonly segments: readonly UsageSegment[]
   /** Request indexes that rebuilt the cache prefix. */
   readonly rebuilds: readonly number[]
@@ -92,6 +96,14 @@ function toEconomics(imported: ImportedSession): SessionEconomics {
       model: request.model,
       ...(request.contextWindow === undefined ? {} : { contextWindow: request.contextWindow }),
     })),
+    compactions: (imported.compactions ?? []).map(call => ({
+      inputTokens: call.inputTokens,
+      missTokens: call.missTokens,
+      outputTokens: call.outputTokens,
+      provider: call.provider,
+      model: call.model,
+    })),
+    unmeteredCompactions: imported.unmeteredCompactions ?? 0,
     segments: imported.segments.map(segment => ({
       model: segment.model,
       provider: segment.provider,

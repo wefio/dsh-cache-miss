@@ -71,6 +71,11 @@ export function TracePanel(props: {
           {realMode ? `m=${count}${real.hasMore ? ' · 仅已载入窗口' : ' · 全会话'}` : `m=${count} · 模拟`}
         </span>
       </div>
+      {realMode && real.compactions.length > 0 && (
+        <div className="ce-note">
+          轨迹只画 {real.rows.length} 次对话请求；{real.compactions.length} 次压缩摘要调用已计入总账单的 token 与费用，不计入本图的请求轴、重建点或周期。
+        </div>
+      )}
       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
         {TRACE_SERIES.map(entry => (
           <button

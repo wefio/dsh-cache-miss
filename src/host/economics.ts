@@ -79,12 +79,14 @@ export function registerEconomicsTool(
           sessionId,
           contextWindow: contextWindowOf(timeline.requests),
           requests: timeline.requests,
+          compactions: timeline.compactions,
+          unmeteredCompactions: timeline.unmeteredCompactions,
           segments: economicsSegmentsOf(timeline.requests),
           rebuilds: economicsRebuildsOf(timeline.requests),
           hasMore: false,
         }
         const text = renderEconomics(snapshot, { question: '（本块为工具自动输出；调用方无需重复回答下方模板问题。）' })
-        const caliber = `\n（口径：官方步数（step/start）${timeline.stepStarts} 次 = 有计量请求 ${timeline.requests.length} 次 + 中断 ${timeline.interrupted} 次 + 无 usage 消息 ${timeline.skipped} 条；token 只计有计量请求。本会话为「全会话」口径。）`
+        const caliber = `\n（口径：官方步数（step/start）${timeline.stepStarts} 次 = 有计量对话请求 ${timeline.requests.length} 次 + 未形成计量消息的步 ${timeline.interrupted} 次；另有 ${timeline.skipped} 条无 usage 的 assistant 消息未计入 token。账单 token 与费用 = 对话请求 + 压缩摘要调用 ${timeline.compactions.length} 次${timeline.unmeteredCompactions > 0 ? `（另有 ${timeline.unmeteredCompactions} 次摘要调用缺 usage 未计）` : ''}。本会话为「全会话」口径。）`
         return `${text}${caliber}${offerHint(snapshot)}`
       }
 
@@ -96,14 +98,16 @@ export function registerEconomicsTool(
       }
       const log = await query.readSession(sessionId)
       const walk = walkEconomics(log.events)
-      if (walk.requests.length === 0) {
-        return `Session ${sessionId} has no priced assistant messages in its log (skipped ${walk.skipped} unpriced ones); nothing to analyze.`
+      if (walk.requests.length === 0 && walk.compactions.length === 0) {
+        return `Session ${sessionId} has no priced LLM calls in its log (skipped ${walk.skipped} unpriced assistant messages, ${walk.unmeteredCompactions} unmetered summaries); nothing to analyze.`
       }
       const snapshot: EconomicsSnapshot = {
         title: log.session.title ?? sessionId,
         sessionId,
         contextWindow: walk.contextWindow,
         requests: walk.requests,
+        compactions: walk.compactions,
+        unmeteredCompactions: walk.unmeteredCompactions,
         segments: walk.segments,
         rebuilds: walk.rebuilds,
         hasMore: false,
@@ -126,15 +130,16 @@ export function registerEconomicsTool(
  */
 function offerHint(snapshot: EconomicsSnapshot): string {
   const { requests, rebuilds } = snapshot
-  if (requests.length === 0) return ''
+  const compactions = snapshot.compactions ?? []
+  if (requests.length === 0 && compactions.length === 0) return ''
   let inputTokens = 0
   let missTokens = 0
-  for (const request of requests) {
+  for (const request of [...requests, ...compactions]) {
     inputTokens += request.inputTokens
     missTokens += request.missTokens
   }
   const block = compactCardBlock({
-    requests: requests.length,
+    requests: requests.length + compactions.length,
     misses: rebuilds.length,
     inputTokens,
     missTokens,

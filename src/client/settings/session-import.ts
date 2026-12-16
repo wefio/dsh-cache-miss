@@ -26,6 +26,10 @@ export interface ImportedSession {
   readonly sessionId: string
   readonly title: string
   readonly requests: readonly SessionRequest[]
+  /** Billed compaction-summary calls, kept apart from conversation requests. */
+  readonly compactions?: readonly SessionRequest[]
+  /** Summary calls in the window/whole log whose usage was missing. */
+  readonly unmeteredCompactions?: number
   /** Requests whose event carried no usage (aborted, or the provider omitted it). */
   readonly skipped: number
   /** Whether the loaded events stop short of the session log's beginning. */
@@ -38,6 +42,8 @@ export interface ImportedSession {
    * 已载入窗口 caliber can be derived by slicing. `null` = unknown.
    */
   readonly windowRequests: number | null
+  /** How many trailing compaction-summary calls the loaded window covered; `null` = unknown. */
+  readonly windowCompactions?: number | null
   /** Model calls the log opened (`step/start`), including interrupted ones.
    * Whole-session caliber only; `null` when unknown or sliced. */
   readonly stepStarts: number | null
@@ -114,11 +120,17 @@ export async function importSession(ctx: Context, sessionId: string): Promise<Im
   const sessions = ctx.get('sessions') as SessionsFace | undefined
   if (sessions === undefined) return null
   const title = listSessions(ctx).find(row => row.id === sessionId)?.title ?? sessionId
-  const [whole, windowRequests] = await Promise.all([
+  const [whole, window] = await Promise.all([
     readWholeSession(ctx, sessionId),
-    countWindowRequests(ctx, sessionId),
+    countWindow(ctx, sessionId),
   ])
-  if (whole !== null) return { ...whole, sessionId, title, hasMore: false, windowRequests }
+  if (whole !== null) {
+    return {
+      ...whole, sessionId, title, hasMore: false,
+      windowRequests: window?.requests ?? null,
+      windowCompactions: window?.compactions ?? null,
+    }
+  }
   // The timeline projection is absent (older host, read failed): fall back to
   // the page's own event window and label it honestly.
   const walked = await walkEventWindow(ctx, sessionId)
@@ -128,6 +140,7 @@ export async function importSession(ctx: Context, sessionId: string): Promise<Im
     sessionId,
     title,
     windowRequests: walked.requests.length,
+    windowCompactions: walked.compactions?.length ?? 0,
     readNote: '全会话投影读取未命中，以下为窗口口径',
   }
 }
@@ -166,6 +179,8 @@ async function readWholeSession(ctx: Context, sessionId: string): Promise<Import
     sessionId,
     title: sessionId,
     requests: timeline.requests,
+    compactions: timeline.compactions ?? [],
+    unmeteredCompactions: timeline.unmeteredCompactions ?? 0,
     segments: economicsSegmentsOf(timeline.requests),
     rebuilds: economicsRebuildsOf(timeline.requests),
     skipped: timeline.skipped,
@@ -179,6 +194,8 @@ async function readWholeSession(ctx: Context, sessionId: string): Promise<Import
 /** Runtime validation of one projection timeline value. */
 function isTimelineValue(value: unknown): value is {
   readonly requests: readonly EconomicsRequest[]
+  readonly compactions?: readonly EconomicsRequest[]
+  readonly unmeteredCompactions?: number
   readonly skipped: number
   readonly stepStarts: number
   readonly interrupted: number
@@ -196,7 +213,7 @@ function isTimelineValue(value: unknown): value is {
  * own event window covers. A short retain, no paging — the conversation page
  * keeps that window anyway.
  */
-async function countWindowRequests(ctx: Context, sessionId: string): Promise<number | null> {
+async function countWindow(ctx: Context, sessionId: string): Promise<{ requests: number; compactions: number } | null> {
   try {
     const sessions = ctx.get('sessions') as SessionsFace | undefined
     if (sessions === undefined) return null
@@ -204,7 +221,8 @@ async function countWindowRequests(ctx: Context, sessionId: string): Promise<num
     try {
       const binding = await reference.ready
       const snapshot = entriesOf(binding.eventSource.getSnapshot())
-      return walkEconomics(durableOf(snapshot.entries)).requests.length
+      const walk = walkEconomics(durableOf(snapshot.entries))
+      return { requests: walk.requests.length, compactions: walk.compactions.length }
     } finally {
       reference.release()
     }
@@ -218,7 +236,7 @@ async function countWindowRequests(ctx: Context, sessionId: string): Promise<num
  * The fallback import: walk the page's own event window only.
  * @returns the windowed import, or null when the session cannot be retained.
  */
-async function walkEventWindow(ctx: Context, sessionId: string): Promise<Omit<ImportedSession, 'windowRequests'> | null> {
+async function walkEventWindow(ctx: Context, sessionId: string): Promise<Omit<ImportedSession, 'windowRequests' | 'windowCompactions'> | null> {
   let reference: ReturnType<SessionsFace['retain']> | undefined
   try {
     const sessions = ctx.get('sessions') as SessionsFace | undefined
@@ -231,6 +249,8 @@ async function walkEventWindow(ctx: Context, sessionId: string): Promise<Omit<Im
       sessionId,
       title: sessionId,
       requests: walk.requests,
+      compactions: walk.compactions,
+      unmeteredCompactions: walk.unmeteredCompactions,
       segments: walk.segments,
       rebuilds: walk.rebuilds,
       skipped: walk.skipped,
@@ -270,6 +290,16 @@ export function scopeToWindow(imported: ImportedSession): ImportedSession {
   if (count === null || count >= imported.requests.length) return imported
   const start = imported.requests.length - count
   const requests = imported.requests.slice(start)
+  const windowCompactions = Math.max(0, imported.windowCompactions ?? 0)
+  const compactions = imported.compactions === undefined
+    ? undefined
+    : windowCompactions === 0 ? [] : imported.compactions.slice(-windowCompactions)
+  // Only the all-summaries case proves the unmetered count belongs to the
+  // slice; a partial window reports zero unknown summaries rather than the
+  // whole log's count.
+  const unmeteredCompactions = compactions !== undefined && compactions.length === imported.compactions?.length
+    ? imported.unmeteredCompactions ?? 0
+    : 0
   const rebuilds = imported.rebuilds
     .filter(index => index >= start)
     .map(index => index - start)
@@ -305,6 +335,8 @@ export function scopeToWindow(imported: ImportedSession): ImportedSession {
   return {
     ...imported,
     requests,
+    ...(compactions === undefined ? {} : { compactions }),
+    unmeteredCompactions,
     rebuilds,
     segments,
     hasMore: true,

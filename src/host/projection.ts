@@ -14,6 +14,9 @@ import { applyEconomicsEvent, ECONOMICS_FOLD_INIT, type EconomicsFoldState } fro
 /** The client-visible whole value: every priced request of the entire log. */
 export interface TimelineValue {
   readonly requests: readonly EconomicsRequest[]
+  /** Billed compaction-summary calls; outside `requests` and its rebuild/cycle accounting. */
+  readonly compactions: readonly EconomicsRequest[]
+  readonly unmeteredCompactions: number
   readonly skipped: number
   /** Model calls the log opened (`step/start`), including interrupted ones. */
   readonly stepStarts: number
@@ -100,6 +103,7 @@ function parseRequest(value: unknown): EconomicsRequest {
     provider,
     model,
     ...(contextWindow === undefined ? {} : { contextWindow }),
+    ...(value['cacheUnconfirmed'] === true ? { cacheUnconfirmed: true } : {}),
   }
 }
 
@@ -110,6 +114,8 @@ function parseState(value: unknown): EconomicsFoldState {
   }
   return {
     requests: value['requests'].map(parseRequest),
+    compactions: Array.isArray(value['compactions']) ? value['compactions'].map(parseRequest) : [],
+    unmeteredCompactions: countOf(value['unmeteredCompactions']) ?? 0,
     provider: typeof value['provider'] === 'string' ? value['provider'] : '',
     model: typeof value['model'] === 'string' ? value['model'] : '',
     contextWindow: countOf(value['contextWindow']) ?? null,
@@ -126,6 +132,8 @@ function parseTimeline(value: unknown): TimelineValue {
   }
   return {
     requests: value['requests'].map(parseRequest),
+    compactions: Array.isArray(value['compactions']) ? value['compactions'].map(parseRequest) : [],
+    unmeteredCompactions: countOf(value['unmeteredCompactions']) ?? 0,
     skipped: countOf(value['skipped']) ?? 0,
     stepStarts: countOf(value['stepStarts']) ?? 0,
     interrupted: countOf(value['interrupted']) ?? 0,
@@ -158,7 +166,8 @@ export function registerTimelineProjection(ctx: {
   // asynchronous handoff settles; the tool awaits the same promise.
   const ready = registry.register({
       key: TIMELINE_KEY,
-      stateVersion: 4,
+      // v5 appends billed compaction-summary calls to the folded state.
+      stateVersion: 5,
       stateSchema: { parse: parseState },
       init: () => ECONOMICS_FOLD_INIT,
       // The interrupted count needs per-step event context, which the bare
@@ -177,7 +186,14 @@ export function registerTimelineProjection(ctx: {
       },
       wire: {
         viewSchema: { parse: parseTimeline },
-        view: state => ({ requests: state.requests, skipped: state.skipped, stepStarts: state.stepStarts, interrupted: state.interrupted }),
+        view: state => ({
+          requests: state.requests,
+          compactions: state.compactions,
+          unmeteredCompactions: state.unmeteredCompactions,
+          skipped: state.skipped,
+          stepStarts: state.stepStarts,
+          interrupted: state.interrupted,
+        }),
         summary: false,
       },
     }) as Promise<ProjectionHandle>

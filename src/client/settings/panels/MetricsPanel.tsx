@@ -105,7 +105,7 @@ export function MetricsPanel(props: {
               />
               <Row def={requireDef('rebuildCount')} value={`${session.rebuildCount} 次`} />
               <Row def={requireDef('cycles')} value={`${session.periods.length} 个`} />
-              <Row def={requireDef('meanContext')} value={session.rows.length > 0 ? `${Math.round(session.totals.A / session.rows.length).toLocaleString('en-US')} token` : '不适用'} />
+              <Row def={requireDef('meanContext')} value={session.rows.length > 0 ? `${Math.round(session.requestTotals.A / session.rows.length).toLocaleString('en-US')} token` : '不适用'} />
               <Row def={requireDef('meanCostPerRound')} value={session.rows.length === 0 || session.costs === null ? money(null) : money(session.costs.total / session.rows.length)} />
               <Row def={requireDef('criticalTurn')} value={crossing !== null ? `${crossing.toFixed(1)} 轮（实际累计）` : '未达到（已载入窗口内，或存在无价格请求）'} />
             </>

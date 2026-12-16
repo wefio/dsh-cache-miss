@@ -9,7 +9,7 @@
 A DSH web plugin, accounting on both ends plus a programmable ledger:
 
 - **The ticket (automatic)** — when the prompt cache breaks and a request has to recompute the whole context, it hands you a yellow ticket under that Turn's first assistant reply: how much was re-billed, what it cost, and what broke the prefix.
-- **The calculator (on demand)** — a "Context Cost Calculator" settings page that bills any session's full log (whole-session caliber) and runs price what-ifs; the agent can compute the same numbers itself via the `session_economics` tool.
+- **The calculator (on demand)** — a "Context Cost Calculator" settings page that bills any session's full log (whole-session caliber: cached and uncached input, output, and every compaction-summary call) and runs price what-ifs; the agent can compute the same numbers itself via the `session_economics` tool.
 - **The interfaces (programmable)** — the `cache-miss.economics` service, the math core and the agent tool together form a set of **simulate / review / settle** interfaces: simulate (price a hypothetical compaction policy before running it), review (attribute a finished session request by request), settle (produce exact bills at catalog or custom prices). More than after-the-fact accounting: an agent can design and validate cache and compaction strategies against these — e.g. simulating a `/compact` decision before making it.
 
 No configuration, no change of habits. The ticket speaks only when the hit was broken, and stays quiet the rest of the time.
@@ -28,6 +28,8 @@ dsh plugin --profile web add dsh-cache-miss
 ```
 
 Restart `dsh web` (or hard-refresh the running GUI) to load the client bundle. Like any plugin, installing or removing it moves the prefix, so avoid doing it inside a long-running session.
+
+**Versioning**: `0.m.n`. The second number `m` follows the DSH minor release the plugin targets — DSH `0.1.x` pairs with plugin `0.1.n`, DSH `0.2.x` with plugin `0.2.n`, and so on. The third number `n` is the plugin's own update number, starting at `0`. When DSH moves to a new `0.m`, the plugin's second number moves to the same `m`.
 
 Requires core `0.2.2-rc.5` or newer. Older cores still get the yellow line; it simply names the tools every time, instead of letting that notice save the words.
 
@@ -50,10 +52,12 @@ Cache miss after 3m idle · 182k tokens re-billed (turn ~$0.027) · 0.8k cached 
 
 The same line goes to the browser console with a local timestamp, once per Step. `~` marks an estimate; amounts are in USD as the catalog publishes them, with no exchange-rate conversion.
 
-## It does one thing
+## Scope of the yellow ticket
 
-- **It only appears in the conversation**: no new page, sidebar or button — the content sits where it belongs.
-- **It prices prompt spend only**: the amounts are uncached input plus cache reads; output tokens are outside its scope.
+These four points describe the in-conversation yellow ticket only; they are not the billing caliber of the calculator's real bill:
+
+- **It only appears in the conversation**: the ticket itself sits under the assistant reply and adds no buttons to the chat.
+- **It prices prompt input only**: the ticket amount and its `session used` cover uncached input plus cache reads, **excluding output tokens**. The calculator's real settlement is a separate, fuller caliber; see "What the numbers mean".
 - **It uses only the counters in `usage`**: tokens, cache hits, latency. Never your message text, and nothing is uploaded.
 - **It uses public interfaces**: conversation-node and slot, browser-side only, leaving nothing behind when removed.
 
@@ -79,7 +83,7 @@ So there are only four places to save money:
 
 ## `/compact`: when it is worth it
 
-**This arithmetic now lives in the calculator**: the "Window cycle" parameters on the Calculator tab (post-compaction start length B, per-step growth s, reusable prefix p, per-compaction cost K, compaction count q) are exactly this section's A/B/S/U, and the "Multi-cycle accumulation" and "Window length vs average cost" panels compute the same formulas live — drag a slider instead of solving by hand. The compaction-summary call's own usage is **not** in either caliber yet (see "What the numbers mean" and Known limitations); that is the one hidden term to keep in mind. The derivation and assumptions below remain as the math behind the calculator's numbers.
+**This arithmetic now lives in the calculator**: the "Window cycle" parameters on the Calculator tab (post-compaction start length B, per-step growth s, reusable prefix p, per-compaction cost K, compaction count q) are exactly this section's A/B/S/U, and the "Multi-cycle accumulation" and "Window length vs average cost" panels compute the same formulas live — drag a slider instead of solving by hand. A real bill (the calculator's imported session and `session_economics`) now charges every logged `compaction/summary` usage as its own billed call, including input, output and cost. The window-cycle simulation still folds each boundary into the supplied parameter K and does not predict future summary calls. The derivation and assumptions below remain as the math behind the calculator's numbers.
 
 `/compact` is not free. It carries two charges — **the summarization call itself** (read the history, write a summary) and **the rebuild of the first request after it** — and only then does each Step start saving the cache price of the context that was dropped.
 
@@ -93,35 +97,37 @@ N = ⌊ (A + 49·M_c + 49·U + 200·S) / (A − B) ⌋ + 1
 
 Three things decide whether it pays off:
 
-**1. Will you be around long enough — this one is computable, not a guess.** The context returns to its old size in `(A − B) / g` Steps, where `g` is how many tokens it grows per Step (a few hundred to a thousand-plus). One compaction typically drops hundreds of thousands of tokens, so the payback window is usually well over a hundred Steps. Unless you compact away what you were just working on and then barely move, this condition rarely binds.
+**1. Will you be around long enough — computable once `g` is given.** The context returns to its old size in `(A − B) / g` Steps, where `g` is how many tokens it grows per Step. Payback requires running at least `N` more Steps after compaction; when the session ends soon or the context barely grows, that condition does not hold.
 
-**2. How hard it compresses decides the whole cost.** Rewriting the formula in terms of `r = B/A` gives `N ≈ (1 + 49r + 200·S/A) / (1 − r)`. The smaller r, the faster the payback — `r = 0.1` is a dozen Steps, `r = 0.4` is forty-odd. So:
-
-- **Compact at the end of a phase** (after reading a batch of files or finishing an investigation, when the next phase makes that material obsolete) → r is small and the payback is quick;
-- **Wait for the context to fill and let it trigger automatically** (the core fires at 80% of the window) → most of that content is still in use, so it retains a lot and r is at its worst.
+**2. How hard it compresses affects the payback length.** Rewriting the formula in terms of `r = B/A` gives `N ≈ (1 + 49r + 200·S/A) / (1 − r)`. With other parameters fixed, the smaller r is, the fewer Steps are needed — for example `r = 0.1` is a dozen Steps and `r = 0.4` is forty-odd. This is a conditional formula, not a policy conclusion for every session.
 
 **3. Whether the summarization call itself hits the cache — this one cannot be computed, only accepted.** It is not "re-read what you just read": the request is built from the shadowed history plus a summarisation instruction, so its prefix is not the conversation's, and the request body is not persisted. Even if this conversation has been hitting all along, the summary call may still re-bill everything — and vice versa. A hit costs about $0.002; a full re-bill $0.02–0.09, an order of magnitude apart. **This term's uncertainty is larger than the other two combined.**
 
-The conclusion: **in money terms compaction nearly always pays back; in experience terms it buys context space.** Compact when you need the space, pick a moment when a lot of the content is becoming obsolete, and do not treat it as a money-saving move.
+These formulas state the break-even condition for given `A, B, S, U, M_c, g`. Whether compaction pays belongs to your real parameters, remaining work and the summarization call's actual usage. The plugin provides the ledger and formulas rather than deciding for the reader.
 
 ## What the numbers mean
 
-Amounts cover the **prompt only** (uncached input plus cache reads), never output tokens. Unit prices come from [models.dev](https://models.dev/api.json) in USD, `~` marks an estimate, and the official bill is authoritative.
+Two calibers are kept separate:
+
+- **The yellow ticket (and its `session used`)**: prompt input only — uncached input plus cache reads, excluding output tokens.
+- **The calculator's real bill / `session_economics`**: the full bill from every metered call's `usage` — input (hit + miss) plus output. Besides conversation requests it charges every logged compaction-summary call as its own billed call. If any billed call's model has no usable price, money aggregates read not applicable rather than guessing.
+
+Unit prices come from [models.dev](https://models.dev/api.json) in USD, `~` marks an estimate, and the official bill is authoritative.
 
 The bundled snapshot is only an offline fallback; the live catalog is fetched on demand and trusted for **24 hours**: a page load after that refreshes it, switching models refreshes it, and a model the catalog cannot price refreshes it too — so neither a reprice nor a new model waits for a plugin release. If a fetch fails the current catalog stays in charge, and an unmatched model shows no amount rather than a made-up price. Peak/off-peak pricing is a single-vendor policy and is deliberately not hard-coded.
 
-The `/compact` summarization call is not an assistant Step and is outside the plugin's accounting (the core records it separately), so `session used` excludes it — and it is frequently the single most expensive call in the whole session.
+The `/compact` summarization call is not an assistant Step: the yellow ticket and its `session used` exclude it. The calculator's real bill and `session_economics` read the logged `compaction/summary` usage and charge it as a separate compaction-summary call in tokens and total cost. It does not enter conversation model segments, the 50%-threshold rebuild points or cache cycles. A historical summary call without `usage` cannot be priced and is reported as unmetered.
 
 ## The settings page: Context Cost Calculator
 
 The plugin also contributes a **Context Cost Calculator** to the settings navigation: real observations, theoretical derivations and parameterized simulations are always tagged separately. It is both an accounting tool and an experiment bench for policy design — the simulate interface takes any parameters (prices, growth shape, compaction cycle, hit-spend target) and returns the full bill under that hypothesis; the review interface takes a real session apart request by request; the settle interface produces exact numbers at catalog or hand-edited prices. No unconditional strategy advice, no task-end prediction — the tradeoff stays yours, the interfaces only make every bill computable, fast and reproducible. Pick a session and press Import to bill it at the **whole-session** caliber (one host-computed projection read — no paging, no event replay; a "loaded window" toggle shows just the page's event window). Four tabs:
 
-- **Overview** — cumulative cost, cumulative tokens (input+output), input/output/miss tokens, token-caliber hit rate, request count (billed caliber), official step count (`step/start`, includes interrupted calls), mean per-round cost, mean context length, models/billing segments, cache-cycle count. Every number's hover note states its caliber and composition (e.g. official steps = billed requests + interrupted + no-usage messages) and that figures are as of the import moment. Requests whose provider reported no cache fields are billed as full-price misses and called out separately.
-- **Trace** — one request per bar, six switchable series (per-request input, per-request hit/miss, cumulative input, cumulative miss, per-request cost, cumulative cost), hover details per request; rebuild (orange), model-switch (grey) and cycle-bound (green) markers stay separate families; drag-select zoom, double-click reset. Bar bodies render as color-layered paths (one path per fill), so switching series and hovering stay smooth at ten-thousand-request scale. Without an imported session it shows the parameterized simulation, tagged 模拟 (simulated).
+- **Overview** — cumulative cost, cumulative tokens (input+output), input/output/miss tokens, token-caliber hit rate, conversation request count, official step count (`step/start`), mean per-round cost, mean context length, conversation models/billing segments, cache-cycle count. The real bill's cost, token totals and hit rate include compaction-summary calls; summaries have their own row in the segments table and are excluded from the conversation request count, rebuild points and cache cycles. Mean context length uses conversation requests only. Every number's hover note states its caliber and composition — e.g. official steps = metered conversation requests + steps that produced no metered message, with no-usage messages listed separately. Calls whose provider reported no cache fields are billed as full-price misses and called out separately.
+- **Trace** — one conversation request per bar, six switchable series (per-request input, per-request hit/miss, cumulative input, cumulative miss, per-request cost, cumulative cost), hover details per request; rebuild (orange), model-switch (grey) and cycle-bound (green) markers stay separate families; drag-select zoom, double-click reset. Bar bodies render as color-layered paths (one path per fill), so switching series and hovering stay smooth at ten-thousand-request scale. Without an imported session it shows the parameterized simulation, tagged 模拟 (simulated). The axis plots conversation requests only; billed compaction-summary calls are in the grand total but not on the axis, as the panel notes.
 - **Calculator** — parameters beside results: prices (multi-model catalog plus temporary edits), window cap, final length, request count, growth shape, cycle parameters (B/s/p/K), hit-spend-share target θ; the right side live-updates the window cost curve with its minimum (tagged simulated), multi-cycle accumulation, and shape/critical values (analytic, monotone assumption stated). A model with no catalog price shows 不适用（无价格）(not applicable — no price) for money-shaped results while token statistics stay.
 - **Metrics** — every metric's name, symbol, definition, formula, unit, caliber and applicability, grouped by real statistics / theoretical values / simulated values; values follow the current data source, and hovering a metric name shows the same note.
 
-Billing identity and math definitions live in [docs/mathematical-model.md](docs/mathematical-model.md), each formula with its acceptance cases (`tests/context-economics.spec.ts`).
+Billing identity and math definitions live in [docs/mathematical-model.md](docs/mathematical-model.md), each formula with its acceptance cases (`tests/context-economics.spec.ts`). The real-log "cache rebuild" marker uses miss ≥ 50% of that conversation request's input as a heuristic event classification, not as an exact mathematical cycle boundary; the explicit B/s/p periods in the window-cycle model are a separate parameterized model.
 
 ## For other plugins: the `cache-miss.economics` service
 
@@ -144,22 +150,24 @@ All methods return plain owned JSON, safe to hold or serialize:
 | `price(model)` | models.dev unit prices, spelling-tolerant, live cache first |
 | `ensurePrice(model)` | Trigger the shared, rate-limited price refresh |
 
-**Let the LLM fetch it**: the host half registers a `session_economics` tool — the model calls it when asked about context cost, cache efficiency or a compaction decision. Data comes from the **whole-session timeline projection** (the host folds the entire log incrementally with a checkpoint cache — the same projection value the calculator page reads over the wire, so the numbers agree digit for digit), and the output carries its caliber note: official steps (`step/start`) = billed requests + interrupted + no-usage messages.
+The `cache-miss.economics` summary keeps `requests` (conversation requests), `compactions` (billed compaction-summary calls) and `unmeteredCompactions` separate; adding the first two gives the real bill, while `segments` and `rebuilds` describe conversation requests only. `rebuilds` is the 50%-miss heuristic for notable events, not an exact period boundary.
 
-The tool is **added on demand**: it lives in an Agent tool registry, so no session sees it until one asks, and it costs no prompt budget meanwhile. Send this line once in a session (the calculator page has a copy button); the plugin adds the tool for that session and it is callable **from the next step on**, for the rest of that session — resumed and forked sessions restore the declaration from the request header.
+**Let the LLM fetch it**: the host half registers a `session_economics` tool — the model calls it when asked about context cost, cache efficiency or a compaction decision. Data comes from the **whole-session timeline projection** (the host folds the entire log incrementally with a checkpoint cache — the same projection value the calculator page reads over the wire, so the numbers agree digit for digit), and the output carries its caliber note: official steps (`step/start`) = metered conversation requests + steps that produced no metered message; no-usage assistant messages are listed and excluded from tokens. Billed tokens and cost include both conversation requests and compaction-summary calls.
+
+The tool is **added on demand**: it lives in an Agent tool registry (the same mechanism DSH uses for its Office tools), not in any Agent's tool set, so a session that never asks carries no definition for it and spends **0 tokens** on it. Type the slash command `/economics` or send this line once (the calculator page has a copy button); the plugin adds the tool for that one session and it is callable **from the next step on**, for the rest of that session. The activated definition then counts toward context: DeepSeek's addition-only route cannot unload a tool mid-session. Resumed and forked sessions restore the declaration from the request header. The command is discovered and executed on DSH's command plane, never in a model request, so it costs no tokens either.
 
 > Use the session_economics tool to read this session's real cache economics and restate the returned statistics; no further analysis needed.
 
-Name it in ordinary conversation ("look up the cost with session_economics") and the effect is the same.
+Name it in ordinary conversation ("look up the cost with session_economics") and the effect is the same. `/economics` submits the activation line quoted above.
 
 ## Known limitations
 
 - TTFT is the wall-clock gap between `step/start` and the first non-empty token delta; it is absent when either boundary fell outside the loaded window.
 - The node runs for every assistant Step but renders nothing on a hit, so a hit Turn contributes no visible row.
 - A provider that has never reported cache fields gets one grey notice, `Provider reports no cache fields`, and no heuristic guess; once it has shown a cache field, later requests without one are treated as full misses.
-- The plugin accounts for prompt spend only, never output tokens, and it reads the counters in `usage` rather than your message content.
+- The yellow ticket accounts for prompt input spend only and never output tokens; the calculator's real bill and `session_economics` include input, output and compaction-summary calls. Both read the counters in `usage` rather than your message content.
 - The calculator's money results need a catalog price; a model both catalogs miss shows 不适用（无价格） (not applicable — no price) for money-shaped values while token statistics stay.
-- The compaction-summary call's own usage (each compaction is an LLM call) is not yet billed; the whole-session caliber counts the conversation's assistant messages.
+- A compaction-summary call enters the real bill only when its logged `usage` is usable; calls without it add neither tokens nor cost and the UI/tool reports how many were unmetered. A summary is a separate summarizer prompt, so it stays outside conversation model segments, 50%-threshold rebuild points, cache cycles and the trace chart.
 
 ## Finally
 

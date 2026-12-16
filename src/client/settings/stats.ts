@@ -37,6 +37,22 @@ export interface RequestRow {
   readonly modelSwitch: boolean
 }
 
+/** One billed compaction-summary call. It is priced like a request but is not a conversation step. */
+export interface AuxiliaryCallRow {
+  readonly index: number
+  readonly input: number
+  readonly hit: number
+  readonly miss: number
+  readonly output: number
+  readonly costHit: number | null
+  readonly costMiss: number | null
+  readonly costOut: number | null
+  readonly cost: number | null
+  readonly provider: string
+  readonly model: string
+  readonly cacheUnconfirmed: boolean
+}
+
 /** One contiguous same-model run. */
 export interface CostSegment {
   readonly model: string
@@ -66,7 +82,14 @@ export interface DerivedSession {
   readonly hasMore: boolean
   readonly skipped: number
   readonly rows: readonly RequestRow[]
+  /** Compaction-summary calls in log order; billed but outside rows, segments and cycles. */
+  readonly compactions: readonly AuxiliaryCallRow[]
+  /** Billed tokens over every LLM call: conversation rows plus compaction summaries. */
   readonly totals: { readonly A: number; readonly U: number; readonly O: number; readonly H: number }
+  /** Conversation-request tokens only; shape and mean-context metrics read this. */
+  readonly requestTotals: { readonly A: number; readonly U: number; readonly O: number; readonly H: number }
+  /** Compaction summaries that reported no usable usage; absent from the totals. */
+  readonly unmeteredCompactions: number
   /** `null` when any request was unpriced: a partly priced session has no total. */
   readonly costs: { readonly hit: number; readonly miss: number; readonly out: number; readonly total: number } | null
   readonly segments: readonly CostSegment[]
@@ -133,10 +156,38 @@ export function deriveSession(
     }
   })
 
+  const compactions: AuxiliaryCallRow[] = (session.compactions ?? []).map((call, index) => {
+    // Summary calls are outside the conversation billing segments, so no
+    // segment override applies; the call's own model prices it.
+    const price = priceOf(call, -1)
+    const hit = isFiniteNumber(call.inputTokens) ? call.inputTokens - call.missTokens : 0
+    const costHit = price === undefined ? null : (price.hit * Math.max(0, hit)) / PRICE_UNIT
+    const costMiss = price === undefined ? null : (price.miss * call.missTokens) / PRICE_UNIT
+    const costOut = price === undefined ? null : (price.output * call.outputTokens) / PRICE_UNIT
+    return {
+      index,
+      input: call.inputTokens,
+      hit: Math.max(0, hit),
+      miss: call.missTokens,
+      output: call.outputTokens,
+      costHit,
+      costMiss,
+      costOut,
+      cost: costHit === null || costMiss === null || costOut === null ? null : costHit + costMiss + costOut,
+      provider: call.provider,
+      model: call.model,
+      cacheUnconfirmed: call.cacheUnconfirmed === true,
+    }
+  })
+
   let A = 0
   let U = 0
   let O = 0
   let H = 0
+  let auxiliaryA = 0
+  let auxiliaryU = 0
+  let auxiliaryO = 0
+  let auxiliaryH = 0
   let costHit = 0
   let costMiss = 0
   let costOut = 0
@@ -163,6 +214,19 @@ export function deriveSession(
     }
     const inputSpend = costHit + costMiss
     shareCurve.push(inputSpend > 0 ? costHit / inputSpend : 0)
+  }
+  for (const call of compactions) {
+    auxiliaryA += call.input
+    auxiliaryU += call.miss
+    auxiliaryO += call.output
+    auxiliaryH += call.hit
+    if (call.costHit === null || call.costMiss === null || call.costOut === null) {
+      unpricedSeen = true
+      continue
+    }
+    costHit += call.costHit
+    costMiss += call.costMiss
+    costOut += call.costOut
   }
   const costs = unpricedSeen
     ? null
@@ -256,7 +320,10 @@ export function deriveSession(
     hasMore: session.hasMore,
     skipped: session.skipped,
     rows,
-    totals: { A, U, O, H },
+    compactions,
+    totals: { A: A + auxiliaryA, U: U + auxiliaryU, O: O + auxiliaryO, H: H + auxiliaryH },
+    requestTotals: { A, U, O, H },
+    unmeteredCompactions: session.unmeteredCompactions ?? 0,
     costs,
     segments,
     periods,

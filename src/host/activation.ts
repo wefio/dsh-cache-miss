@@ -36,6 +36,20 @@ export interface AgentsFace {
   get(id: string): unknown
 }
 
+/**
+ * Add the tool to one Agent. The Agent still owns its own set: other Agents,
+ * including its descendants, keep whatever they had.
+ * @param registry - the registry holding the registered tool.
+ * @param agent - the Agent whose next request should declare it.
+ */
+export function offerEconomicsTool(registry: AgentToolSet, agent: unknown): void {
+  try {
+    registry.set(agent, [ECONOMICS_TOOL])
+  } catch (error) {
+    console.warn('[dsh-cache-miss] could not add session_economics to an Agent', error)
+  }
+}
+
 /** Text blocks of a user message, in order. */
 function textOfContent(content: unknown): string {
   if (typeof content === 'string') return content
@@ -108,13 +122,7 @@ export function activateOnDemand(ctx: Context, registry: AgentToolSet): void {
   const events = ctx as unknown as {
     on(name: string, listener: (...args: unknown[]) => void): unknown
   }
-  const add = (agent: AgentLike): void => {
-    try {
-      registry.set(agent, [ECONOMICS_TOOL])
-    } catch (error) {
-      console.warn('[dsh-cache-miss] could not add session_economics to an Agent', error)
-    }
-  }
+  const add = (agent: AgentLike): void => { offerEconomicsTool(registry, agent) }
   events.on('session/event', (...args) => {
     const [session, event] = args
     if (!mentionsTool(userMessageText(event))) return

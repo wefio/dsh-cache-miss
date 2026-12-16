@@ -62,7 +62,11 @@ export function periodFacts(input: PeriodInput): PeriodFacts | null {
   if (!isCount(outputTokens)) return null
   if (!isCount(input.reusablePrefix)) return null
   const N = input.startLength + facts.N
-  if (input.reusablePrefix > N) return null
+  // A reusable prefix must already exist in the period's first prompt. The
+  // final length N says nothing about that: later requests may have grown a
+  // long prompt after a small first request.
+  const firstRequestLength = input.startLength + facts.lengths[0]!
+  if (input.reusablePrefix > firstRequestLength) return null
   return {
     m: facts.m,
     N,
@@ -94,7 +98,7 @@ export function uniformPeriod(input: UniformPeriodInput): PeriodFacts | null {
   const outputTokens = input.outputTokens ?? 0
   if (!isCount(outputTokens)) return null
   const N = B + s * m
-  if (p > N) return null
+  if (p > B + s) return null
   const A = m * B + (s * m * (m + 1)) / 2
   return { m, N, A, U: N - p, H: A - (N - p), O: outputTokens }
 }

@@ -130,6 +130,16 @@ describe('test 6 — partial cache rebuild', () => {
     expect(period?.N).toBe(500)
     expect(period?.U).toBe(400)
   })
+
+  it('rejects a reusable prefix longer than the period first request', () => {
+    // First request is 10K, last request is 100K. A 20K prefix cannot have been
+    // present when the period started even though it fits under the final length.
+    expect(periodFacts({ startLength: 0, deltas: [10_000, 90_000], reusablePrefix: 10_000 })?.N).toBe(100_000)
+    expect(periodFacts({ startLength: 0, deltas: [10_000, 90_000], reusablePrefix: 10_001 })).toBeNull()
+    expect(periodFacts({ startLength: 0, deltas: [10_000, 90_000], reusablePrefix: 20_000 })).toBeNull()
+    expect(uniformPeriod({ startLength: 10_000, step: 2_000, requests: 10, reusablePrefix: 12_000 })?.U).toBe(30_000 - 12_000)
+    expect(uniformPeriod({ startLength: 10_000, step: 2_000, requests: 10, reusablePrefix: 12_001 })).toBeNull()
+  })
 })
 
 describe('test 7 — long-run average cost curve', () => {
@@ -151,6 +161,21 @@ describe('test 7 — long-run average cost curve', () => {
 
   it('respects the capacity limit', () => {
     expect(capacityLimit(1_000_000, 25_000, 2_000)).toBe(487)
+  })
+
+  it('bounds the reusable prefix by the first request input, not by the final length', () => {
+    const firstRequest = 10_000
+    const base = { startLength: 10_000, step: 2_000, boundaryCost: 0.009 }
+    const valid = { ...base, reusablePrefix: 12_000 }
+    const tooLong = { ...base, reusablePrefix: 12_001 }
+    // At m=45 the cycle ends at 100K, yet the prefix still must fit the first 12K prompt.
+    expect(cycleMiss(valid, 45)).toBe(100_000 - 12_000)
+    expect(cycleMiss(tooLong, 45)).toBeNull()
+    expect(cycleArea(tooLong, 45)).toBeNull()
+    expect(cycleCost(tooLong, noOutput, 45)).toBeNull()
+    expect(referenceCycle(tooLong, noOutput)).toBeNull()
+    expect(referenceCycle(valid, noOutput)).not.toBeNull()
+    expect(cycleMiss({ ...base, reusablePrefix: firstRequest + 2_001 }, 45)).toBeNull()
   })
 })
 

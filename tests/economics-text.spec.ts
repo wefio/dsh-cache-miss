@@ -111,7 +111,7 @@ describe('renderEconomics', () => {
     expect(text).toContain('#1-3 deepseek-v4-flash：3 次')
     expect(text).toContain('1 1,000/1,000/500 deepseek-v4-flash')
     expect(text).toContain('3 200/100/200 deepseek-v4-flash')
-    expect(text).toContain('重建点（未命中 ≥ 输入 50% 的请求序号）：3')
+    expect(text).toContain('重建点（未命中 ≥ 输入 50% 的对话请求序号；事件分类阈值，不是精确周期边界）：3')
     expect(text).toContain('合计：ΣT=4,100，ΣU=2,100，ΣO=1,000')
     expect(text).toContain('请基于以上真实数据回答')
   })
@@ -138,5 +138,67 @@ describe('renderEconomics', () => {
     }, { question: '只回答一个问题：贵在哪？' })
     expect(text).toContain('只回答一个问题：贵在哪？')
     expect(text).not.toContain('请基于以上真实数据回答')
+  })
+
+  it('bills compaction summaries in the totals while keeping them out of conversation rows', () => {
+    const summary: RawEvent = {
+      type: 'compaction/summary', seq: 4, time: 2000,
+      data: {
+        provider: 'p', model: 'summarizer',
+        usage: { inputTokens: 300, cacheReadTokens: 700, cacheWriteTokens: 0, outputTokens: 40 },
+      },
+    }
+    const walk = walkEconomics([
+      message({ inputTokens: 1000, cacheReadTokens: 0, outputTokens: 100 }, { provider: 'p', model: 'chat' }),
+      summary,
+      message({ inputTokens: 100, cacheReadTokens: 900, outputTokens: 20 }, { provider: 'p', model: 'chat' }),
+    ])
+    // The summary is a real billed call, but not a conversation step/model segment.
+    expect(walk.requests).toHaveLength(2)
+    expect(walk.compactions).toEqual([{
+      inputTokens: 1000, missTokens: 300, outputTokens: 40, provider: 'p', model: 'summarizer',
+    }])
+    expect(walk.segments).toEqual([{ provider: 'p', model: 'chat', from: 0, to: 1, requests: 2 }])
+    expect(walk.rebuilds).toEqual([])
+    const text = renderEconomics({
+      title: 't', sessionId: 'abcdefgh01', contextWindow: null,
+      requests: walk.requests, compactions: walk.compactions, unmeteredCompactions: walk.unmeteredCompactions,
+      segments: walk.segments, rebuilds: walk.rebuilds, hasMore: false,
+    })
+    expect(text).toContain('共 2 次对话请求，另有 1 次压缩摘要调用（均计费，token 已计入合计）')
+    expect(text).toContain('摘要1 1,000/300/40 summarizer')
+    expect(text).toContain('合计（含 1 次压缩摘要调用）：ΣT=3,000，ΣU=1,400，ΣO=160')
+  })
+
+  it('reports a summary without usable usage instead of inventing zero cost', () => {
+    const walk = walkEconomics([
+      { type: 'compaction/summary', seq: 1, time: 1, data: { provider: 'p', model: 's' } },
+      { type: 'compaction/summary', seq: 2, time: 2, data: { provider: 'p', model: 's', usage: { inputTokens: 0, cacheReadTokens: 0 } } },
+    ])
+    expect(walk.compactions).toEqual([])
+    expect(walk.unmeteredCompactions).toBe(2)
+    expect(walk.skipped).toBe(0)
+    const text = renderEconomics({
+      title: 't', sessionId: 'abcdefgh01', contextWindow: null,
+      requests: [], compactions: walk.compactions, unmeteredCompactions: walk.unmeteredCompactions,
+      segments: [], rebuilds: [], hasMore: false,
+    })
+    expect(text).toContain('另有 2 次压缩摘要调用未上报 usage（未计入）')
+  })
+})
+
+describe('applyEconomicsEvent compaction accounting', () => {
+  it('folds a summary exactly like the batch walk', () => {
+    const events: readonly RawEvent[] = [
+      message({ inputTokens: 1000, outputTokens: 100 }, { provider: 'p', model: 'chat' }),
+      { type: 'compaction/summary', data: { provider: 'p', model: 's', usage: { inputTokens: 200, cacheReadTokens: 800, outputTokens: 30 } } },
+      { type: 'step/end', data: { turn: 1, step: 1 } },
+    ]
+    const fold = createEconomicsFold()
+    for (const event of events) fold.apply(event)
+    const batch = walkEconomics(events)
+    expect(fold.result()).toEqual(batch)
+    expect(batch.compactions).toHaveLength(1)
+    expect(batch.stepStarts).toBe(0)
   })
 })

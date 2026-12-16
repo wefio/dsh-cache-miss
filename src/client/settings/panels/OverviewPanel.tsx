@@ -11,11 +11,7 @@ import { seenModelCounts } from '../../prices'
 import { tooltipOf } from '../metrics'
 import { CompositionBar, LegendRows, Metric, FEE_COLORS, Count, ModelPicker } from '../ui'
 import { CURRENCY, formatCost } from '../../prices'
-
-/** One-shot prompt the user pastes into any session to add the tool to it; the
- * plugin adds the declaration on the next step, and it then stays available for
- * the rest of that session. */
-const ACTIVATION_PROMPT = '用 session_economics 工具读取本会话的真实缓存经济数据，把返回的统计复述一遍即可，不用额外分析。'
+import { ACTIVATION_PROMPT } from '../../../activation-prompt'
 
 /** Copy-to-clipboard row for the activation prompt; a failed copy keeps the text selectable. */
 function ActivationPromptRow() {
@@ -23,9 +19,9 @@ function ActivationPromptRow() {
   return (
     <div className="ce-note" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
       <span>
-        本插件的 session_economics 工具按需加载（不占提示词）：在会话里发一次下面这句，工具从
-        <strong>下一轮</strong>
-        起加入该会话，此后可随时调用。激活提示词：
+        本插件的 session_economics 工具按需加载：不激活的会话里它不出现在请求中，占 0 token；已激活的会话此后保留它。在会话里输入
+        <strong>/economics</strong>
+        或发一次下面这句，工具即加入该会话并从下一步起可调用。激活提示词：
       </span>
       <code style={{ fontSize: 11.5 }}>{ACTIVATION_PROMPT}</code>
       <button
@@ -71,33 +67,40 @@ export function OverviewPanel(props: {
   if (session !== null) {
     const costs = session.costs
     const unconfirmed = session.rows.filter(row => row.cacheUnconfirmed).length
+      + session.compactions.filter(call => call.cacheUnconfirmed).length
     const shareHitInput = costs !== null && costs.hit + costs.miss > 0
       ? costs.hit / (costs.hit + costs.miss)
       : null
     const hitShareTotal = costs !== null && costs.total > 0 ? costs.hit / costs.total : null
-    const meanContext = session.rows.length > 0 ? session.totals.A / session.rows.length : null
+    const meanContext = session.rows.length > 0 ? session.requestTotals.A / session.rows.length : null
     const meanCost = costs !== null && session.rows.length > 0 ? costs.total / session.rows.length : null
     const tokenTotal = session.totals.A + session.totals.O
+    const compactionMiss = session.compactions.reduce((sum, call) => sum + call.miss, 0)
+    const compactionCost = session.compactions.some(call => call.cost === null)
+      ? null
+      : session.compactions.reduce((sum, call) => sum + (call.cost ?? 0), 0)
     return (
       <>
         <div className="ce-metrics">
           <Metric label="累计费用" value={money(costs?.total ?? null)} tip={tooltipOf('cost')} />
-          <Metric label="累计 token（输入+输出）" tip={`输入（命中+未命中）+ 输出，截至代入时刻；不含之后新增调用。与「Token 用量」卡片首行同口径（卡片可能另含少量请求头等非 assistant 计量）。`} value={`${Math.round(tokenTotal).toLocaleString('en-US')}`} />
+          <Metric label="累计 token（输入+输出）" tip={`输入（命中+未命中）+ 输出，截至代入时刻；含压缩摘要调用，不含之后新增调用。与「Token 用量」卡片首行同口径（卡片可能另含少量请求头等非 assistant 计量）。`} value={`${Math.round(tokenTotal).toLocaleString('en-US')}`} />
           <Metric label="累计输入 token" value={`${Math.round(session.totals.A).toLocaleString('en-US')}`} tip={tooltipOf('hitRateToken')} />
           <Metric label="累计输出 token" value={`${Math.round(session.totals.O).toLocaleString('en-US')}`} />
           <Metric label="缓存命中率（token）" value={pct(session.totals.A > 0 ? session.totals.H / session.totals.A : null)} tip={tooltipOf('hitRateToken')} />
           <Metric label="累计未命中 token" value={`${Math.round(session.totals.U).toLocaleString('en-US')}`} tip={tooltipOf('rebuildCount')} />
-          <Metric label="请求次数" tip={`有计量账单的请求（计费分母），截至代入时刻。${session.stepStarts === null ? '' : `官方步数 ${session.stepStarts} = 本值 + 中断 ${session.interrupted ?? '?'} + 无 usage 消息 ${session.skipped} 条。`}`} value={`${session.rows.length}`} />
+          <Metric label="请求次数" tip={`有计量账单的对话请求，截至代入时刻；另有压缩摘要调用 ${session.compactions.length} 次已计入费用与 token，不计入本值。${session.stepStarts === null ? '' : `官方步数 ${session.stepStarts} = 本值 + 未形成计量消息的步 ${session.interrupted ?? '?'}；另有 ${session.skipped} 条无 usage 消息未计入 token。`}`} value={`${session.rows.length}`} />
           {session.stepStarts !== null && (
             <Metric label="官方步数（日志 step/start）" tip={`与会话统计「步」同口径：日志 step/start 事件计数，截至代入时刻；不含代入后新增的调用。其中中断等没有 usage 落地的步 ${session.interrupted ?? '?'} 次和无 usage 消息 ${session.skipped} 条不计入 token。`} value={`${session.stepStarts}`} />
           )}
           <Metric label="平均每轮费用" value={money(meanCost)} tip={tooltipOf('meanCostPerRound')} />
           <Metric label="平均上下文长度" value={meanContext === null ? '不适用' : `${Math.round(meanContext).toLocaleString('en-US')}`} tip={tooltipOf('meanContext')} />
-          <Metric label="模型数 / 计费段" value={`${session.modelCount} / ${session.segmentCount}`} />
+          <Metric label="对话模型数 / 计费段" value={`${session.modelCount} / ${session.segmentCount}`} />
           <Metric label="缓存周期数" value={`${session.periods.length}`} tip={tooltipOf('cycles')} />
         </div>
         <div className="ce-note">
           真实数据{session.hasMore ? ' · 仅已载入窗口' : ' · 全会话'}{session.skipped > 0 ? ` · 跳过 ${session.skipped} 条无 usage 消息` : ''}
+          {session.compactions.length > 0 ? ` · 含 ${session.compactions.length} 次压缩摘要调用（已计入 token 与费用，不计入对话请求/重建/周期）` : ''}
+          {session.unmeteredCompactions > 0 ? ` · ${session.unmeteredCompactions} 次压缩摘要调用缺 usage，未计入` : ''}
           {unconfirmed > 0 ? ` · ${unconfirmed} 条未上报缓存字段（按全价未命中计）` : ''}
           {costs === null ? ' · 有模型不在价目表中，费用类指标不适用' : ''}
           {session.readNote !== undefined ? ` · ${session.readNote}` : ''}
@@ -177,6 +180,14 @@ export function OverviewPanel(props: {
                 </div>
               )
             })}
+            {session.compactions.length > 0 && (
+              <div className="ce-tr" style={{ gridTemplateColumns: 'minmax(140px,1.3fr) .7fr 1fr .9fr' }}>
+                <span className="ce-name">压缩摘要调用（不属于对话计费段）</span>
+                <span className="ce-num">{session.compactions.length}</span>
+                <span className="ce-num"><Count value={compactionMiss} /></span>
+                <span className="ce-num">{money(compactionCost)}</span>
+              </div>
+            )}
             <div className="ce-tr ce-total" style={{ gridTemplateColumns: 'minmax(140px,1.3fr) .7fr 1fr .9fr' }}>
               <span className="ce-name">缓存周期（重建切分）</span><span className="ce-num">{session.periods.length}</span>
               <span className="ce-num"><Count value={session.totals.U} /></span>

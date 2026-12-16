@@ -40,6 +40,7 @@ function valid(params: CycleParams): boolean {
   return isCount(params.startLength)
     && isCount(params.step)
     && isCount(params.reusablePrefix)
+    && params.reusablePrefix <= params.startLength + params.step
     && isCount(params.boundaryCost)
     && (params.outputPerRequest === undefined || isCount(params.outputPerRequest))
 }
@@ -63,7 +64,6 @@ export function cycleArea(params: CycleParams, m: number): number | null {
  */
 export function cycleMiss(params: CycleParams, m: number): number | null {
   if (!valid(params) || !Number.isInteger(m) || m <= 0) return null
-  if (params.reusablePrefix > params.startLength + params.step * m) return null
   return params.startLength + params.step * m - params.reusablePrefix
 }
 

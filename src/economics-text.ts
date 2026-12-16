@@ -45,6 +45,14 @@ export interface EconomicsSnapshot {
   /** Context window the requests ran under, when the log recorded one. */
   readonly contextWindow: number | null
   readonly requests: ReadonlyArray<EconomicsRequest>
+  /**
+   * Billed compaction-summary calls in log order. They are real LLM calls with
+   * their own provider-reported usage, but they are not conversation requests:
+   * they do not enter model segments, rebuild detection, or cache cycles.
+   */
+  readonly compactions?: readonly EconomicsRequest[]
+  /** Summary calls whose provider reported no usable usage. */
+  readonly unmeteredCompactions?: number
   readonly segments: ReadonlyArray<EconomicsSegment>
   /** Request indexes (0-based) whose miss covered at least half the prompt. */
   readonly rebuilds: readonly number[]
@@ -79,12 +87,19 @@ const DEFAULT_QUESTION = [
 export function renderEconomics(snapshot: EconomicsSnapshot, options: EconomicsTextOptions = {}): string {
   const maxLines = Math.max(10, options.maxLines ?? 400)
   const lines: string[] = []
-  const totalT = snapshot.requests.reduce((sum, request) => sum + request.inputTokens, 0)
-  const totalU = snapshot.requests.reduce((sum, request) => sum + request.missTokens, 0)
-  const totalO = snapshot.requests.reduce((sum, request) => sum + request.outputTokens, 0)
+  const compactions = snapshot.compactions ?? []
+  const sum = (rows: readonly EconomicsRequest[], field: 'inputTokens' | 'missTokens' | 'outputTokens'): number =>
+    rows.reduce((total, request) => total + request[field], 0)
+  const totalT = sum(snapshot.requests, 'inputTokens') + sum(compactions, 'inputTokens')
+  const totalU = sum(snapshot.requests, 'missTokens') + sum(compactions, 'missTokens')
+  const totalO = sum(snapshot.requests, 'outputTokens') + sum(compactions, 'outputTokens')
+  const unmetered = snapshot.unmeteredCompactions ?? 0
   lines.push(`[cache-miss 会话经济数据] 《${snapshot.title}》（session ${snapshot.sessionId.slice(0, 8)}）`)
   lines.push(
-    `共 ${snapshot.requests.length} 次请求；前缀重建 ${snapshot.rebuilds.length} 次；`
+    `共 ${snapshot.requests.length} 次对话请求`
+    + (compactions.length > 0 ? `，另有 ${compactions.length} 次压缩摘要调用（均计费，token 已计入合计）` : '')
+    + (unmetered > 0 ? `，另有 ${unmetered} 次压缩摘要调用未上报 usage（未计入）` : '')
+    + `；前缀重建 ${snapshot.rebuilds.length} 次（阈值识别的事件分类，不是精确周期边界）；`
     + `口径：T=完整输入 token（命中+未命中），U=未命中（含缓存写入），O=输出 token。`
     + (snapshot.hasMore ? ' 注意：仅统计已载入的事件窗口，更早请求未计入。' : '')
     + (snapshot.contextWindow === null ? '' : ` 上下文窗口 L=${num(snapshot.contextWindow)}。`),
@@ -117,10 +132,20 @@ export function renderEconomics(snapshot: EconomicsSnapshot, options: EconomicsT
     lines.push(`…（中间省略 ${num(count - maxLines)} 行）…`)
     for (let index = count - keep; index < count; index += 1) emit(index)
   }
-  if (snapshot.rebuilds.length > 0) {
-    lines.push(`重建点（未命中 ≥ 输入 50% 的请求序号）：${snapshot.rebuilds.map(index => index + 1).join(', ')}`)
+  if (compactions.length > 0) {
+    lines.push('压缩摘要调用（单独的计费调用，不进入对话模型段、重建点或缓存周期）：')
+    compactions.forEach((call, index) => {
+      const name = call.model === '' ? call.provider : call.model
+      lines.push(`摘要${index + 1} ${num(call.inputTokens)}/${num(call.missTokens)}/${num(call.outputTokens)} ${name}`)
+    })
   }
-  lines.push(`合计：ΣT=${num(totalT)}，ΣU=${num(totalU)}，ΣO=${num(totalO)}`)
+  if (snapshot.rebuilds.length > 0) {
+    lines.push(`重建点（未命中 ≥ 输入 50% 的对话请求序号；事件分类阈值，不是精确周期边界）：${snapshot.rebuilds.map(index => index + 1).join(', ')}`)
+  }
+  lines.push(
+    (compactions.length > 0 ? `合计（含 ${compactions.length} 次压缩摘要调用）：` : '合计：')
+    + `ΣT=${num(totalT)}，ΣU=${num(totalU)}，ΣO=${num(totalO)}`,
+  )
   lines.push('')
   lines.push(options.question ?? DEFAULT_QUESTION)
   return lines.join('\n')
@@ -135,6 +160,10 @@ export type RawEvent = unknown
 /** Aggregated economics from a raw event walk. */
 export interface WalkResult {
   readonly requests: readonly EconomicsRequest[]
+  /** Billed compaction-summary calls in log order; outside `requests` by design. */
+  readonly compactions: readonly EconomicsRequest[]
+  /** Summary calls that reported no usable usage. */
+  readonly unmeteredCompactions: number
   readonly segments: readonly EconomicsSegment[]
   readonly rebuilds: readonly number[]
   readonly contextWindow: number | null
@@ -174,6 +203,8 @@ export function walkEconomics(events: readonly RawEvent[]): WalkResult {
 /** Mutable fold state: the walk result plus the two carry-over context fields. */
 export interface EconomicsFoldState {
   readonly requests: readonly EconomicsRequest[]
+  readonly compactions: readonly EconomicsRequest[]
+  readonly unmeteredCompactions: number
   readonly provider: string
   readonly model: string
   readonly contextWindow: number | null
@@ -190,6 +221,8 @@ export interface EconomicsFoldState {
 /** The empty fold state for a log with no counted events yet. */
 export const ECONOMICS_FOLD_INIT: EconomicsFoldState = {
   requests: [],
+  compactions: [],
+  unmeteredCompactions: 0,
   provider: '',
   model: '',
   contextWindow: null,
@@ -225,6 +258,48 @@ export function applyEconomicsEvent(state: EconomicsFoldState, event: RawEvent):
     // message ownership, so the interrupt count is carried by the projection
     // host (which owns event context); the plain batch walk reports 0 here.
     return state
+  }
+  if (type === 'compaction/summary') {
+    // A compaction summary is a real, separately metered LLM call. It never
+    // enters `requests`: its prompt is the summarizer's input, not a step of
+    // the conversation's cached prefix, so segments/rebuilds/cycles stay on
+    // conversation requests while billed totals include both lists.
+    if (!isRecord(data)) return { ...state, unmeteredCompactions: state.unmeteredCompactions + 1 }
+    const usage = isRecord(data['usage']) ? data['usage'] : undefined
+    if (usage === undefined) return { ...state, unmeteredCompactions: state.unmeteredCompactions + 1 }
+    const provider = typeof data['provider'] === 'string' ? data['provider'] : ''
+    const model = typeof data['model'] === 'string' ? data['model'] : ''
+    const unmetered: EconomicsFoldState = { ...state, unmeteredCompactions: state.unmeteredCompactions + 1 }
+    const input = count(usage['inputTokens']) ?? 0
+    const writes = count(usage['cacheWriteTokens']) ?? 0
+    const outputTokens = count(usage['outputTokens']) ?? 0
+    const cacheRead = count(usage['cacheReadTokens'])
+    if (cacheRead === undefined) {
+      if (input + writes <= 0) return unmetered
+      return {
+        ...state,
+        compactions: [...state.compactions, {
+          inputTokens: input,
+          missTokens: input + writes,
+          outputTokens,
+          provider,
+          model,
+          cacheUnconfirmed: true,
+        }],
+      }
+    }
+    const total = input + cacheRead + writes
+    if (total <= 0) return unmetered
+    return {
+      ...state,
+      compactions: [...state.compactions, {
+        inputTokens: total,
+        missTokens: input + writes,
+        outputTokens,
+        provider,
+        model,
+      }],
+    }
   }
   if (type !== 'assistant/message' || !isRecord(data)) return state
   const usage = isRecord(data['usage']) ? data['usage'] : undefined
@@ -293,6 +368,8 @@ export function createEconomicsFold(): EconomicsFold {
     result() {
       return {
         requests: state.requests,
+        compactions: state.compactions,
+        unmeteredCompactions: state.unmeteredCompactions,
         segments: economicsSegmentsOf(state.requests),
         rebuilds: economicsRebuildsOf(state.requests),
         contextWindow: state.contextWindow,
@@ -330,7 +407,9 @@ export function economicsSegmentsOf(requests: readonly EconomicsRequest[]): Econ
 }
 
 /**
- * Request indexes whose miss covered at least half the prompt, in log order.
+ * Conversation-request indexes whose miss covered at least half the prompt, in
+ * log order. This is a descriptive event-classification threshold, not an exact
+ * mathematical boundary between cache periods.
  * @param requests - priced requests in log order.
  */
 export function economicsRebuildsOf(requests: readonly EconomicsRequest[]): number[] {

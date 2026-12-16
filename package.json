@@ -1,7 +1,7 @@
 {
   "name": "dsh-cache-miss",
   "version": "0.3.0",
-  "description": "DSH web plugin: a yellow line under an assistant reply whose request rebuilt the prompt cache (idle gap, re-billed tokens, prefix change, ~USD, TTFT), plus a Context Cost Calculator settings page that bills any session's full log and runs price what-ifs — the same numbers the model can fetch itself via the deferred session_economics tool.",
+  "description": "DSH web plugin: a yellow line under an assistant reply whose request rebuilt the prompt cache (idle gap, re-billed tokens, prefix change, ~USD, TTFT), plus a Context Cost Calculator settings page that bills any session's full log — including compaction-summary calls — and runs price what-ifs; the same numbers are available on demand to the model via the session_economics tool and the /economics command.",
   "type": "module",
   "private": false,
   "publishConfig": {
@@ -61,6 +61,7 @@
     "@deepseek-ai/dsh-client-ui-settings": ">=0.2.2-rc.5 || >=0.3.0-rc.1",
     "@deepseek-ai/dsh-client-ui-slots": ">=0.2.2-rc.5 || >=0.3.0-rc.1",
     "@deepseek-ai/dsh-invariants": ">=0.2.0-rc.2",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.5 || >=0.3.0-rc.1",
     "@deepseek-ai/dsh-session-query": ">=0.2.2-rc.5 || >=0.3.0-rc.1",
     "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5 || >=0.3.0-rc.1",
     "react": "^18.0.0 || ^19.0.0"

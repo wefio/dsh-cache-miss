@@ -5,6 +5,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { activateOnDemand } from './host/activation'
+import { registerEconomicsCommand } from './host/command'
 import { registerCompactCard } from './host/compact-card'
 import { registerEconomicsTool } from './host/economics'
 import { registerTimelineProjection } from './host/projection'
@@ -24,6 +25,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => registerEconomicsTool(ctx, registry), 'cache-miss: session_economics tool')
   ctx.effect(() => ctx.tools.include(registry), 'cache-miss: include the Agent tool registry')
   activateOnDemand(ctx, registry)
+  registerEconomicsCommand(ctx, registry)
   ctx.effect(() => registerCompactCard(ctx), 'cache-miss: compaction card kind')
   registerTimelineProjection(ctx)
 }
