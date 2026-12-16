@@ -144,11 +144,13 @@ All methods return plain owned JSON, safe to hold or serialize:
 | `price(model)` | models.dev unit prices, spelling-tolerant, live cache first |
 | `ensurePrice(model)` | Trigger the shared, rate-limited price refresh |
 
-**Let the LLM fetch it**: the host half registers a `session_economics` tool — the model calls it when asked about context cost, cache efficiency or a compaction decision. Data comes from the **whole-session timeline projection** (the host folds the entire log incrementally with a checkpoint cache — the same projection value the calculator page reads over the wire, so the numbers agree digit for digit), and the output carries its caliber note: official steps (`step/start`) = billed requests + interrupted + no-usage messages. The tool is **defer-loaded**: its definition occupies no prompt budget. To activate it in a session, send this once (the calculator page has a copy button):
+**Let the LLM fetch it**: the host half registers a `session_economics` tool — the model calls it when asked about context cost, cache efficiency or a compaction decision. Data comes from the **whole-session timeline projection** (the host folds the entire log incrementally with a checkpoint cache — the same projection value the calculator page reads over the wire, so the numbers agree digit for digit), and the output carries its caliber note: official steps (`step/start`) = billed requests + interrupted + no-usage messages.
+
+The tool is **added on demand**: it lives in an Agent tool registry, so no session sees it until one asks, and it costs no prompt budget meanwhile. Send this line once in a session (the calculator page has a copy button); the plugin adds the tool for that session and it is callable **from the next step on**, for the rest of that session — resumed and forked sessions restore the declaration from the request header.
 
 > Use the session_economics tool to read this session's real cache economics and restate the returned statistics; no further analysis needed.
 
-After that one call the tool stays available in that session.
+Name it in ordinary conversation ("look up the cost with session_economics") and the effect is the same.
 
 ## Known limitations
 

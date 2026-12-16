@@ -12,8 +12,9 @@ import { tooltipOf } from '../metrics'
 import { CompositionBar, LegendRows, Metric, FEE_COLORS, Count, ModelPicker } from '../ui'
 import { CURRENCY, formatCost } from '../../prices'
 
-/** One-shot prompt the user pastes into any session to activate the deferred
- * tool there; after one recorded call the tool stays available in that session. */
+/** One-shot prompt the user pastes into any session to add the tool to it; the
+ * plugin adds the declaration on the next step, and it then stays available for
+ * the rest of that session. */
 const ACTIVATION_PROMPT = '用 session_economics 工具读取本会话的真实缓存经济数据，把返回的统计复述一遍即可，不用额外分析。'
 
 /** Copy-to-clipboard row for the activation prompt; a failed copy keeps the text selectable. */
@@ -21,7 +22,11 @@ function ActivationPromptRow() {
   const [copied, setCopied] = useState(false)
   return (
     <div className="ce-note" style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-      <span>本插件的 session_economics 工具按需加载（不占提示词）；在某个会话里手动激活一次后，该会话内即可随时调用。激活提示词：</span>
+      <span>
+        本插件的 session_economics 工具按需加载（不占提示词）：在会话里发一次下面这句，工具从
+        <strong>下一轮</strong>
+        起加入该会话，此后可随时调用。激活提示词：
+      </span>
       <code style={{ fontSize: 11.5 }}>{ACTIVATION_PROMPT}</code>
       <button
         type="button"

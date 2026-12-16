@@ -31,9 +31,14 @@ function sessionIdOf(exec: ToolRunContext): string | undefined {
 /**
  * Register the model-facing economics tool.
  * @param ctx - host plugin context.
+ * @param registry - the Agent tool registry that holds it; Agents see it only
+ *   once `activation.ts` adds it to them.
  * @returns the disposer that unregisters the tool.
  */
-export function registerEconomicsTool(ctx: Context): () => void {
+export function registerEconomicsTool(
+  ctx: Context,
+  registry: { register(tool: unknown): () => void },
+): () => void {
   const tool = defineTool({
     name: 'session_economics',
     // Declared like any other tool. `deferLoading` only reaches a model through
@@ -110,7 +115,7 @@ export function registerEconomicsTool(ctx: Context): () => void {
       return `${body}${offerHint(snapshot)}`
     },
   })
-  return ctx.tools.register(tool)
+  return registry.register(tool)
 }
 
 /**
