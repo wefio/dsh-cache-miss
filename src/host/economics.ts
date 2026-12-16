@@ -36,10 +36,12 @@ function sessionIdOf(exec: ToolRunContext): string | undefined {
 export function registerEconomicsTool(ctx: Context): () => void {
   const tool = defineTool({
     name: 'session_economics',
-    // Low-frequency debug tool: the definition stays out of model context
-    // (deferLoading) until a session records it, so the description never
-    // occupies the prompt budget of sessions that never ask about cost.
-    deferLoading: true,
+    // Declared like any other tool. `deferLoading` only reaches a model through
+    // a route that supports deferred definitions; a pi-ai route drops deferred
+    // tools outright (`context.ts` filters them), which left the tool
+    // unreachable on those routes. Routes that send `defer_loading` to the
+    // provider do not see a behavioural difference: every provider either
+    // offers the definition or answers the call.
     description:
       'Read this session\'s real cache economics from the session log: per-request input/miss/output tokens, '
       + 'cache-rebuild points (requests whose prompt missed ≥50%), per-model segments, totals, and the context window. '
