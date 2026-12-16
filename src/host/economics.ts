@@ -11,6 +11,7 @@ import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { renderEconomics, walkEconomics, economicsSegmentsOf, economicsRebuildsOf, type EconomicsSnapshot } from '../economics-text'
+import { compactCardBlock } from '../compact-card'
 import { readTimeline } from './projection'
 
 /** Structural view of the host session-query service. */
@@ -77,7 +78,7 @@ export function registerEconomicsTool(ctx: Context): () => void {
         }
         const text = renderEconomics(snapshot, { question: '（本块为工具自动输出；调用方无需重复回答下方模板问题。）' })
         const caliber = `\n（口径：官方步数（step/start）${timeline.stepStarts} 次 = 有计量请求 ${timeline.requests.length} 次 + 中断 ${timeline.interrupted} 次 + 无 usage 消息 ${timeline.skipped} 条；token 只计有计量请求。本会话为「全会话」口径。）`
-        return `${text}${caliber}`
+        return `${text}${caliber}${offerHint(snapshot)}`
       }
 
       // Fallback: the legacy session-query walk (no projection registered, or
@@ -101,12 +102,41 @@ export function registerEconomicsTool(ctx: Context): () => void {
         hasMore: false,
       }
       const text = renderEconomics(snapshot, { question: '（本块为工具自动输出；调用方无需重复回答下方模板问题。）' })
-      return walk.skipped > 0
+      const body = walk.skipped > 0
         ? `${text}\n（另有 ${walk.skipped} 条 assistant 消息没有 usage 记录，已跳过。）`
         : text
+      return `${body}${offerHint(snapshot)}`
     },
   })
   return ctx.tools.register(tool)
+}
+
+/**
+ * The optional card offer: a ready block whose numbers are this session's own,
+ * plus the one sentence that tells the model when to append it.
+ * @param snapshot - the economics snapshot the tool just rendered.
+ * @returns the hint paragraph, or an empty string when the session has no request.
+ */
+function offerHint(snapshot: EconomicsSnapshot): string {
+  const { requests, rebuilds } = snapshot
+  if (requests.length === 0) return ''
+  let inputTokens = 0
+  let missTokens = 0
+  for (const request of requests) {
+    inputTokens += request.inputTokens
+    missTokens += request.missTokens
+  }
+  const block = compactCardBlock({
+    requests: requests.length,
+    misses: rebuilds.length,
+    inputTokens,
+    missTokens,
+    cost: null,
+    saved: null,
+  })
+  return '\n（可选：读者要在压缩前看到这笔账时，把下面这块原样追加为回答的最后一段——'
+    + 'cost/saved 有把握就填上文里的美元数，没把握就删掉这两个字段。卡片只有一个动作：记下「先模拟再压缩」这个决定。）\n'
+    + block
 }
 
 /** The last request's context window, when any request recorded one. */

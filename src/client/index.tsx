@@ -14,6 +14,8 @@ import { lineCost, turnMissesBefore } from './line-cost'
 import { noteModel, refreshIfStale, subscribePrices } from './prices-live'
 import { registerSettings } from './settings'
 import { registerEconomicsService } from './service'
+import { registerCompactCardBody } from './compact-card'
+import { registerPanelActivity } from './panel'
 import { formatToolMove, toolMoveDetail } from './prefix'
 import {
   createPrefixDefinition, createSystemPromptDefinition, createToolRegistryDefinition, readStepPrefix,
@@ -559,6 +561,8 @@ export function apply(ctx: Context): void {
   // Settings page: pure math over the same price catalog, registered once per fiber.
   ctx.effect(() => registerSettings(ctx), 'cache-miss: context-economics settings page')
   ctx.effect(() => registerEconomicsService(ctx), 'cache-miss: expose economics service')
+  ctx.effect(() => registerCompactCardBody(ctx), 'cache-miss: compaction card body')
+  ctx.effect(() => registerPanelActivity(ctx), 'cache-miss: session panel ledger')
   if (isDebugEnabled() && typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-dsh-cache-miss-debug', DEBUG_BUILD_TAG)
   }
@@ -618,7 +622,6 @@ export function apply(ctx: Context): void {
     }, CacheMissLine)
   })
 }
-
 
 
 

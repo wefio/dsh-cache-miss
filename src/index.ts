@@ -3,6 +3,7 @@
  * the plugin (cache-miss line, settings page, economics service) is
  * browser-only. */
 import type { Context } from '@deepseek-ai/cordis'
+import { registerCompactCard } from './host/compact-card'
 import { registerEconomicsTool } from './host/economics'
 import { registerTimelineProjection } from './host/projection'
 
@@ -14,5 +15,6 @@ export const inject = ['tools']
 
 export function apply(ctx: Context): void {
   ctx.effect(() => registerEconomicsTool(ctx), 'cache-miss: session_economics tool')
+  ctx.effect(() => registerCompactCard(ctx), 'cache-miss: compaction card kind')
   registerTimelineProjection(ctx)
 }
