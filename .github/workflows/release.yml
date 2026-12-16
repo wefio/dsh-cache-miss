@@ -33,6 +33,9 @@ jobs:
       - name: Run tests
         run: pnpm test
 
+      - name: Build
+        run: pnpm build
+
       - name: Publish to npm
         run: |
           # npm's publish is asynchronous and the registry may not answer for a
