@@ -1,5 +1,6 @@
 {
   "screenshots": [
+    "docs/shots/cache-miss.png",
     "docs/shots/overview.png",
     "docs/shots/trace.png",
     "docs/shots/calculator.png",
